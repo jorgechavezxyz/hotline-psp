@@ -16,16 +16,29 @@
 #include <pspsuspend.h>
 struct Sheet { int at; uint16_t w, h; uint8_t lw, lh, fmt, pad; int packed; }; struct Pic { int first, n; }; struct Part { uint16_t x, y, w, h, u, v, sheet, pal; };
 static uint8_t* tex; static Sheet* sheets; static int* pals; static Pic* pics; static Part* parts; static int nPals; static uint32_t** whitePal;
-struct Own { int w, h, bw; Px* px; }; static std::vector<Own*> own;    // pictures made while playing: pix = -2, -3, ...
+struct Own { int w, h, bw; Px* px; bool solid = false; }; static std::vector<Own*> own;    // pictures made while playing: pix = -2, -3, ...
+#ifdef GECOUNT
+#include "gecount.h"
+#else
+#define gcQuads(...)
+#define gcPicture()
+#define gcAt(x, y)
+#endif
 enum { KEPT = 0x7fffffff }; static Own* inArena;                       // at most one of them has its pixels among the unpacked sheets, as sheet number nSheets
 enum { TS = 128, FB = 512 * 272 * 4, SCRATCH = FB * 2, IBQ = 2000, VT = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_INDEX_16BIT | GU_TRANSFORM_3D };
 struct Vert { uint16_t u, v; Px c; float x, y, z; };
 struct State { int kind = -1; const void* p = nullptr; int pal = 0, blend = -1; bool fog = false; Px fc = 0; bool operator==(const State& o) const { return kind == o.kind && p == o.p && pal == o.pal && blend == o.blend && fog == o.fog; } };
 struct Stamp { State s; int v, n; short x0, y0, x1, y1; int zero, al; Px c; bool all; };      // al: its strength, if it is see-through all over and lands on a small surface (level() makes the alpha that stays there from it). all: one plain rectangle
 enum { SMALL, FULL, VID };                                          // kinds of tile memory: 16-bit, 32-bit, 32-bit in video memory
-struct TileMem { uint16_t* px = nullptr; int mem = SMALL; bool live = false; uint8_t least = 0, most = 0; uint32_t used = 0; };      // least, most: the alpha it was last covered with all over, and the highest since
-      // used: which cells (32 wide, 16 high) hold anything
-struct Surf : Target { int tw, th; bool full; std::vector<TileMem> t; Px clear = 0; std::vector<Stamp> stamps; bool now = false, exact = false, ready = false; };   // stamps: drawn on it, but not done yet: waits until someone looks at the surface, and a clear throws it away. now: it used another surface, so do not wait
+struct TileMem { uint16_t* px = nullptr; int mem = SMALL; bool live = false; uint8_t least = 0, most = 0; bool fresh = false; uint16_t used[32] = {}; std::vector<uint32_t> rects; };      // least, most: the alpha it was last covered with all over, and the highest since
+      // used: which blocks (8 wide, 4 high) hold anything, a bit each. rects: the same as few rectangles (x, y, w, h in points), fresh: they are up to date
+static const std::vector<uint32_t>& rectsOf(TileMem& m) {
+  if (m.fresh) return m.rects; m.fresh = true; m.rects.clear(); uint16_t u[32]; memcpy(u, m.used, sizeof u);
+  for (int r = 0; r < 32; r++) while (u[r]) { int a = __builtin_ctz(u[r]), n = __builtin_ctz(~((uint32_t)u[r] >> a)), e = r; const uint32_t k = ((1u << n) - 1) << a, edge = k | k << 1 | k >> 1; while (e < 32 && (u[e] & edge & 0xffff) == k) u[e++] &= ~k; m.rects.push_back(a * 8 | r * 4 << 8 | n * 8 << 16 | (e - r) * 4 << 24); }
+  return m.rects;
+}
+static void useAll(TileMem& m, bool all) { memset(m.used, all ? 255 : 0, sizeof m.used); m.fresh = false; }
+struct Surf : Target { int tw, th; bool full; std::vector<TileMem> t; Px clear = 0; std::vector<Stamp> stamps; bool now = false, exact = false, ready = false; int shape = -1; std::vector<std::pair<TileMem*, std::pair<void*, int>>> runs; };   // stamps: drawn on it, but not done yet: waits until someone looks at the surface, and a clear throws it away. now: it used another surface, so do not wait
 static std::vector<Surf*> waiting, every;
 static Target screen{CANVAS_W, CANVAS_H};
 static Vert* vbuf[2]; static uint32_t* list[2]; static uint16_t ib[IBQ * 6] __attribute__((aligned(64))); static int buf, nq; static uint32_t drawOfs; static bool open_;
@@ -45,6 +58,7 @@ static struct { int sheet = -1; uint8_t* px; z_stream z; bool made = false; } jo
 static int sizeOf(const Sheet& h) { return ((h.w * h.h >> (h.fmt ? 0 : 1)) + 63) & ~63; }
 static void wait(); static bool artTake(bool first = false) { void* p = nullptr; int n = 0, e = first ? sceKernelVolatileMemTryLock(0, &p, &n) : sceKernelVolatileMemLock(0, &p, &n);      // at the start a plugin may hold it for good: do without instead of waiting for ever
   if (e < 0 || !p) { pspLog("the extra 4 MB are not available: %08x\n", e); return false; } arena = (uint8_t*)p; arenaSize = n & ~63; return artBorrowed = true; }
+static int nParts;
 static bool artMake() {
   int all = 0; for (int i = 0; i < nSheets; i++) all += sizeOf(sheets[i]); if (!(art = (Art*)calloc(nSheets + 1, sizeof(Art)))) return false;
   if (!smallMemory || !artTake(true)) for (arenaSize = smallMemory ? 3 << 20 : all; !(arena = (uint8_t*)memalign(64, arenaSize)); arenaSize = arenaSize / 2 & ~63) if (arenaSize < 2 << 20) return false;
@@ -86,20 +100,22 @@ static bool glowLost; void gfxWoke() { glowLost = true; } void gfxWipe() { wait(
 void artWake() { if (!artTake()) { static uint8_t* own_; if (!own_) own_ = (uint8_t*)memalign(64, 2 << 20); arena = own_; arenaSize = own_ ? 2 << 20 : 0; } blocks.assign(1, {0, arenaSize, -1}); }
 bool gfxLoad(const std::string& dir) {
   size_t size; tex = loadFile(dir + "/tex", size); if (!tex) { pspLog("cannot load the pictures\n"); return false; }
-  if (memcmp(tex, "HMT2", 4)) return false; int* h = (int*)(tex + 4); sheets = (Sheet*)(h + 5); nSheets = h[0]; nHint = h[4]; pals = (int*)(sheets + h[0]); nPals = h[1]; pics = (Pic*)(pals + h[1]); parts = (Part*)(pics + h[2]); hints = (const uint16_t*)(parts + h[3]); if (!artMake()) { pspLog("no memory for the pictures\n"); return false; }
+  if (memcmp(tex, "HMT2", 4)) return false; int* h = (int*)(tex + 4); sheets = (Sheet*)(h + 5); nSheets = h[0]; nHint = h[4]; pals = (int*)(sheets + h[0]); nPals = h[1]; pics = (Pic*)(pals + h[1]); parts = (Part*)(pics + h[2]); nParts = h[3]; hints = (const uint16_t*)(parts + h[3]); if (!artMake()) { pspLog("no memory for the pictures\n"); return false; }
   whitePal = (uint32_t**)calloc(nPals, sizeof(void*)); sceKernelDcacheWritebackInvalidateAll(); return true;
 }
 // ---- state: one batch grows until something changes
 static State cur, on; static int first; static int clipNow[4]; static bool stampOff;
-static void proj(float cx, float cy, float hw, float hh) { ScePspFMatrix4 m; memset(&m, 0, sizeof m); m.x.x = 1 / hw; m.y.y = -1 / hh; m.z.z = 1; m.w.x = -cx / hw; m.w.y = cy / hh; m.w.w = 1; sceGuSetMatrix(GU_PROJECTION, &m); }
+static void proj(float cx, float cy, float hw, float hh) { gcAt(cx - hw, cy - hh); ScePspFMatrix4 m; memset(&m, 0, sizeof m); m.x.x = 1 / hw; m.y.y = -1 / hh; m.z.z = 1; m.w.x = -cx / hw; m.w.y = cy / hh; m.w.w = 1; sceGuSetMatrix(GU_PROJECTION, &m); }
 static void onScreen() { sceGuDrawBufferList(GU_PSM_8888, (void*)drawOfs, 512); sceGuOffset(2048 - 240, 2048 - 136); sceGuViewport(2048, 2048, 480, 272); sceGuScissor(0, 0, 480, 272); proj(240, 135, 240, 136); clipNow[0] = -1; }
+static bool noAlpha; static void texAlpha() { if (noAlpha) sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA), noAlpha = false; }      // after a solid picture
 static void base() {
   static ScePspFMatrix4 id = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
   sceGuDepthRange(65535, 0); sceGuEnable(GU_SCISSOR_TEST); sceGuDisable(GU_DEPTH_TEST); sceGuDepthMask(GU_TRUE); sceGuDisable(GU_CULL_FACE); sceGuShadeModel(GU_SMOOTH); sceGuDisable(GU_CLIP_PLANES); sceGuDisable(GU_DITHER); sceGuDisable(GU_STENCIL_TEST);
-  sceGuSetMatrix(GU_VIEW, &id); sceGuSetMatrix(GU_MODEL, &id); sceGuTexFilter(GU_NEAREST, GU_NEAREST); sceGuTexWrap(GU_CLAMP, GU_CLAMP); sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA); sceGuTexOffset(0, 0); sceGuEnable(GU_BLEND); sceGuAlphaFunc(GU_GREATER, 0, 0xff);
+  sceGuSetMatrix(GU_VIEW, &id); sceGuSetMatrix(GU_MODEL, &id); sceGuTexFilter(GU_NEAREST, GU_NEAREST); sceGuTexWrap(GU_CLAMP, GU_CLAMP); sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA); noAlpha = false; sceGuTexOffset(0, 0); sceGuEnable(GU_BLEND); sceGuAlphaFunc(GU_GREATER, 0, 0xff);
   on = State(); onScreen();
 }
 static void apply(const State& s) {
+  texAlpha();
   if (s.blend != on.blend) switch (s.blend) {
     case 1: sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0xffffff); break;
     case 2: sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_COLOR, 0, 0); break;
@@ -116,19 +132,49 @@ static void apply(const State& s) {
     }
   } else if (s.kind == 2) { if (on.kind != 2 || on.p != s.p) { sceGuTexMode(GU_PSM_5551, 0, 0, GU_FALSE); sceGuTexImage(0, TS, TS, TS, s.p); sceGuTexScale(1024.0f / TS, 1024.0f / TS); } }
   else if (s.kind == 4) { if (on.kind != 4 || on.p != s.p) { sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE); sceGuTexImage(0, TS, TS, TS, s.p); sceGuTexScale(1024.0f / TS, 1024.0f / TS); } }
-  else if (s.kind == 3) { const Own* o = (const Own*)s.p; sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE); sceGuTexImage(0, 512, 512, o->bw, o->px); sceGuTexScale(2, 2); }
+  else if (s.kind == 3) { const Own* o = (const Own*)s.p; if (o->solid) sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGB), noAlpha = true; sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE); sceGuTexImage(0, 512, 512, o->bw, o->px); sceGuTexScale(2, 2); }
   on = s;
 }
 static int ticks; static bool listNear() { if (++ticks & 15) return false; int n = sceGuCheckList(); gs.listMost = std::max(gs.listMost, n); return n > LISTW * 4 - 12288; }      // looks every 16th time. 12 KB are left then: more than 16 batches, tiles or matrices take (at most some 500 bytes each)
 static bool noRoom(const State& s) { if (s.kind != 1) return false; int k = (const Sheet*)s.p - sheets; if (!art[k].px) unpackSheet(k); return !art[k].px; }      // after a spill every sheet may give way
 static void runNow(), start(); static void spill();      // draws what the list holds now and goes on with an empty one: costs time, never a picture. Only just before clip() and apply(). Never needed so far
-static void drawRange(int f, int n) { while (n > 0) { int b = f / IBQ * IBQ, k = std::min(n, b + IBQ - f); sceGuDrawArray(GU_TRIANGLES, VT, k * 6, ib + (f - b) * 6, vbuf[buf] + b * 4); gs.batches++; f += k; n -= k; } }
+static void drawRange(int f, int n) { while (n > 0) { int b = f / IBQ * IBQ, k = std::min(n, b + IBQ - f); gcQuads(vbuf[buf] + f * 4, k); sceGuDrawArray(GU_TRIANGLES, VT, k * 6, ib + (f - b) * 6, vbuf[buf] + b * 4); gs.batches++; f += k; n -= k; } }
 static void clip() {
   if (clipNow[0] != cx0 || clipNow[1] != cy0 || clipNow[2] != cx1 || clipNow[3] != cy1) { clipNow[0] = cx0; clipNow[1] = cy0; clipNow[2] = cx1; clipNow[3] = cy1; sceGuScissor(cx0, cy0 + 1, std::max(0, cx1 - cx0), std::max(0, cy1 - cy0)); }
 }
 static void flush() { if (nq == first || tgt != &screen) return; if (listNear() || noRoom(cur)) spill(); clip(); apply(cur); drawRange(first, nq - first); first = nq; }
 static inline int byte(float v) { return v <= 0 ? 0 : v >= 255 ? 255 : (int)(v + .5f); }
 static inline Px colour(const V& v) { return byte(v.r) | byte(v.g) << 8 | byte(v.b) << 16 | (Px)byte(v.a * 255) << 24; }
+static void mark(Surf& f, int x0, int y0, int x1, int y1) {          // these points may hold something now
+  x0 = std::max(x0, 0) >> 3; y0 = std::max(y0, 0) >> 2; x1 = (std::min(x1, f.w) + 7) >> 3; y1 = (std::min(y1, f.h) + 3) >> 2; if (x1 <= x0) return;
+  for (int i = x0 >> 4; i * 16 < x1; i++) { int l = std::max(x0 - i * 16, 0), r = std::min(x1 - i * 16, 16); const uint16_t k = (uint16_t)(((1u << (r - l)) - 1) << l); for (int y = y0; y < y1; y++) { TileMem& m = f.t[(y >> 5) * f.tw + i]; uint16_t& u = m.used[y & 31]; if ((u & k) != k) u |= k, m.fresh = false; } }
+}
+static int markPart = -1, markX, markY;
+// Which blocks (8 x 4 points) of a letter or other piece of a picture show anything, a word for each row of them; worked out once
+struct Shape { int part; short u, v, w, h; uint32_t* k; };
+static const uint32_t* shapeOf(int part, int u, int v, int w, int h) {
+  static Shape* all; static int n; if (!all && !(all = (Shape*)calloc(1024, sizeof(Shape)))) return nullptr; int at = (part * 37 + u * 5 + v * 131) & 1023; for (; all[at].k; at = (at + 1) & 1023) { const Shape& s = all[at]; if (s.part == part && s.u == u && s.v == v && s.w == w && s.h == h) return s.k; }
+  const Part& p = parts[part]; if (n >= 900 || w > 256 || h > 256 || u < 0 || v < 0 || u + w > p.w || v + h > p.h) return nullptr; const Sheet& s = sheets[p.sheet]; if (!art[p.sheet].px) unpackSheet(p.sheet); art[p.sheet].last = frames; const uint8_t* px = art[p.sheet].px; uint32_t* r = px ? (uint32_t*)calloc((h + 3) / 4, 4) : nullptr; if (!r) return nullptr;
+  uint8_t shows[256]; const uint32_t* pal = (const uint32_t*)(tex + pals[p.pal]); for (int i = 0, n = s.fmt ? 256 : 16; i < n; i++) shows[i] = pal[i] >> 24 != 0; const int line = s.fmt ? s.w : s.w / 2;
+  for (int y = 0; y < h; y++) { const int W = p.v + v + y; const uint8_t* row = px + W / 8 * (line / 16) * 128 + W % 8 * 16; uint32_t& m = r[y >> 2]; for (int x = 0; x < w; x++) { if (m >> (x >> 3) & 1) { x |= 7; continue; } const int U = p.u + u + x, b = s.fmt ? U : U >> 1; int c = row[(b >> 4) * 128 + (b & 15)]; if (!s.fmt) c = U & 1 ? c >> 4 : c & 15; if (shows[c]) m |= 1u << (x >> 3); } }
+  all[at] = {part, (short)u, (short)v, (short)w, (short)h, r}; n++; return r;
+}
+static __attribute__((noinline)) bool markShape(Surf& f, const V& a, const V& c) {      // an upright piece of a picture: only where the picture has something
+  const float w = c.u - a.u, h = c.v - a.v; const int gw = (int)w, gh = (int)h, gu = (int)a.u - markX, gv = (int)a.v - markY; if (a.x < 0 || a.y < 0 || c.x > f.w || c.y > f.h || gw != w || gh != h || gu + markX != a.u || gv + markY != a.v) return false;
+  const uint32_t* k = shapeOf(markPart, gu, gv, gw, gh); if (!k) return false;
+  if (c.x - a.x == w && c.y - a.y == h && gw <= 128) {               // at its own size, nearly every letter: rows of blocks, shifted into place
+    const int X = (int)a.x, Y = (int)a.y, last = (int)f.t.size(); const bool wide = (X & 7) || X != a.x; const int more = Y != a.y ? 4 : 3; TileMem* t0 = &f.t[X >> 7]; const bool two = (X >> 7) + 1 < f.tw;
+    for (int r = 0, y = Y; r * 4 < gh; r++, y += 4) if (uint32_t m = k[r]) {
+      if (wide) m |= m << 1; m <<= X >> 3 & 15; const uint16_t lo = (uint16_t)m, hi = (uint16_t)(m >> 16);
+      for (int q = y >> 2; q <= (y + more) >> 2; q++) { TileMem* t = t0 + (q >> 5) * f.tw; if (t - &f.t[0] >= last) break; uint16_t& u = t->used[q & 31]; if (lo & ~u) u |= lo, t->fresh = false; if (hi && two) { uint16_t& u2 = t[1].used[q & 31]; if (hi & ~u2) u2 |= hi, t[1].fresh = false; } }
+    } return true;
+  }
+  const int sx = (int)((c.x - a.x) / w * 4096 + .5f), sy = (int)((c.y - a.y) / h * 4096 + .5f), x0 = (int)(a.x * 4096), y0 = (int)(a.y * 4096), u0 = 0, v0 = 0, u1 = gw, v1 = gh;      // in 4096ths of a point, a few of them to spare
+  for (int r = v0 >> 2; r * 4 < v1; r++) if (uint32_t m = k[r]) {
+    const int t = (y0 + (std::max(r * 4, v0) - v0) * sy - 128) >> 12, b = (y0 + (std::min(r * 4 + 4, v1) - v0) * sy + 4223) >> 12;
+    while (m) { const int l = __builtin_ctz(m); const uint32_t q = ~(m >> l); const int n = q ? __builtin_ctz(q) : 32; m = l + n >= 32 ? 0 : m & ~0u << (l + n); const int L = std::max(l * 8, u0), R_ = std::min((l + n) * 8, u1); if (R_ > L) mark(f, (x0 + (L - u0) * sx - 128) >> 12, t, (x0 + (R_ - u0) * sx + 4223) >> 12, b); }
+  } return true;
+}
 static void emit(const State& s, const V& a, const V& b, const V& c, const V& d, float du, float dv) {   // du,dv: texture position minus picture position
   if (nq >= MAXQ) { gs.dropped++; return; }
   if (tgt == &screen && !(s == cur)) { flush(); cur = s; }
@@ -140,7 +186,7 @@ static void emit(const State& s, const V& a, const V& b, const V& c, const V& d,
   if (tgt != &screen) {
     Surf& f = *(Surf*)tgt; auto& stamps = f.stamps; f.now |= s.kind >= 2; Stamp t; t.s = s; t.v = nq; t.n = 1; float x0 = std::min({a.x, b.x, c.x, d.x}), x1 = std::max({a.x, b.x, c.x, d.x}), y0 = std::min({a.y, b.y, c.y, d.y}), y1 = std::max({a.y, b.y, c.y, d.y});
     t.x0 = (short)std::max(0.0f, x0 - 1); t.y0 = (short)std::max(0.0f, y0 - 1); t.x1 = (short)std::min((float)tgt->w, x1 + 2); t.y1 = (short)std::min((float)tgt->h, y1 + 2); t.zero = s.blend == 3 && a.a > .5f; t.al = f.full && !s.blend && a.a < 1 && a.a == b.a && a.a == c.a && a.a == d.a ? byte(a.a * 255) : 255; t.c = v[0].c; t.all = !s.kind && a.y == b.y && d.y == c.y && a.x == d.x && b.x == c.x; if (t.x1 > t.x0 && t.y1 > t.y0) {
-      for (int y = t.y0 >> 4; y <= (t.y1 - 1) >> 4; y++) for (int x = t.x0 >> 5; x <= (t.x1 - 1) >> 5; x++) f.t[(y >> 3) * f.tw + (x >> 2)].used |= 1u << ((y & 7) * 4 + (x & 3)); f.ready = false; if (stamps.empty() && !f.exact) waiting.push_back(&f);
+      if (!(markPart >= 0 && s.kind == 1 && s.blend < 3 && a.y == b.y && c.y == d.y && a.x == d.x && b.x == c.x && a.x < b.x && a.y < d.y && markShape(f, a, c))) mark(f, t.x0, t.y0, t.x1, t.y1); f.ready = false; f.shape = -1; if (stamps.empty() && !f.exact) waiting.push_back(&f);
       bool joined = false; if (!stamps.empty()) {                       // same look and close by: one command for both
         Stamp& l = stamps.back(); if (l.v + l.n == nq && l.s == s && l.zero == t.zero && l.al == t.al && (l.al == 255 || (l.c == t.c && !t.all && !l.all))) { short X0 = std::min(l.x0, t.x0), Y0 = std::min(l.y0, t.y0), X1 = std::max(l.x1, t.x1), Y1 = std::max(l.y1, t.y1); if (X1 - X0 <= TS && Y1 - Y0 <= TS) { l.x0 = X0; l.y0 = Y0; l.x1 = X1; l.y1 = Y1; l.n++; joined = true; } }
       }
@@ -183,6 +229,7 @@ static const Rows* rowsOf(int part) {                                  // worked
   free(own_); return (known[part] = std::move(r)).data();
 }
 static void exact(Surf& f, const V& a, const V& b, const V& d);
+static bool wholeSurface(Surf& f, const V& a, const V& b, const V& d);
 void beQuad(const V& a, const V& b, const V& c, const V& d, const Tex& t) {   // corners in order: (u0,v0) (u1,v0) (u1,v1) (u0,v1)
   if (t.kind == 3 && (!t.p || !((const Own*)t.p)->px)) return;                 // lost in sleep
   if ((!paintScreen && tgt == &screen) || !(sane(a) && sane(b) && sane(c) && sane(d))) return;
@@ -196,16 +243,46 @@ void beQuad(const V& a, const V& b, const V& c, const V& d, const Tex& t) {   //
     V e = at(L, P), f = at(R_, P), g = at(R_, B), h = at(L, B); if (offClip(e, f, g, h)) return; if (far_(e) || far_(f) || far_(g) || far_(h)) { V p[16] = {e, f, g, h}; poly(s, p, 4, du, dv); } else emit(s, e, f, g, h, du, dv);
   };
   if (t.kind == 1) {
-    const Pic& k = *(const Pic*)t.p; for (int i = 0; i < k.n; i++) { const Part& q = parts[k.first + i]; State s = stateFor(1, &sheets[q.sheet], q.pal); if (k.n == 1 && b.u - a.u > 64) { auto* in = blend == 0 ? rowsOf(k.first + i) : nullptr; for (int c = (int)a.u / 32; c * 32 < b.u; c++) { if (in && in[c].b <= in[c].a) continue; piece(s, c * 32, in ? std::max(v0, (float)in[c].a) : v0, c * 32 + 32, in ? std::min(v1, (float)in[c].b) : v1, q.u, q.v); } } else if (k.n == 1) whole(s, q.u, q.v); else piece(s, q.x, q.y, q.x + q.w, q.y + q.h, (float)q.u - q.x, (float)q.v - q.y); }
-    return;
+    const Pic& k = *(const Pic*)t.p; for (int i = 0; i < k.n; i++) { const Part& q = parts[k.first + i]; State s = stateFor(1, &sheets[q.sheet], q.pal); markPart = tgt == &screen ? -1 : k.first + i; markX = k.n == 1 ? 0 : q.x; markY = k.n == 1 ? 0 : q.y; if (k.n == 1 && b.u - a.u > 64) { auto* in = blend == 0 ? rowsOf(k.first + i) : nullptr; for (int c = (int)a.u / 32; c * 32 < b.u; c++) { if (in && in[c].b <= in[c].a) continue; piece(s, c * 32, in ? std::max(v0, (float)in[c].a) : v0, c * 32 + 32, in ? std::min(v1, (float)in[c].b) : v1, q.u, q.v); } } else if (k.n == 1) whole(s, q.u, q.v); else piece(s, q.x, q.y, q.x + q.w, q.y + q.h, (float)q.u - q.x, (float)q.v - q.y); }
+    markPart = -1; return;
   }
   if (((Surf*)t.p)->exact && tgt == &screen) { exact(*(Surf*)t.p, a, b, d); return; }
-  look((Surf*)t.p); const Surf& f = *(const Surf*)t.p; enum { C = 32 }; bool more = false;
+  look((Surf*)t.p); Surf& f = *(Surf*)t.p; bool more = false; if (!bare && flat && !fog && tgt == &screen && u0 == 0 && v0 == 0 && u1 == f.w && v1 == f.h && !far_(a) && !far_(b) && !far_(c) && !far_(d) && wholeSurface(f, a, b, d)) return;
   for (int j = 0; j < f.th; j++) for (int i = 0; i < f.tw; i++) {
     auto& m = f.t[j * f.tw + i]; int X = i * TS, Y = j * TS; if (m.live == bare) { more |= !m.live; continue; } if (!m.live) { piece(stateFor(0, nullptr, 0), X, Y, std::min(X + TS, f.w), std::min(Y + TS, f.h), 0, 0); continue; }
-    if (!m.used) continue; State s = stateFor(f.full ? 4 : 2, m.px, 0); if (m.used == ~0u) { piece(s, X, Y, std::min(X + TS, f.w), std::min(Y + TS, f.h), -X, -Y); continue; } for (int k = 0; k < 32; k++) if (m.used >> k & 1) { int x = X + k % 4 * C, y = Y + k / 4 * 16; piece(s, x, y, std::min(x + C, f.w), std::min(y + 16, f.h), -X, -Y); }
+    if (rectsOf(m).empty()) continue; State s = stateFor(f.full ? 4 : 2, m.px, 0); if (a.y != b.y || a.x != d.x) { piece(s, X, Y, std::min(X + TS, f.w), std::min(Y + TS, f.h), -X, -Y); continue; } for (uint32_t k : m.rects) { int x = X + (k & 255), y = Y + (k >> 8 & 255); piece(s, x, y, std::min(x + (int)(k >> 16 & 255), f.w), std::min(y + (int)(k >> 24), f.h), -X, -Y); }
   }
   if (more && f.clear >> 24) { bare = true; beQuad(tinted(a, f.clear), tinted(b, f.clear), tinted(c, f.clear), tinted(d, f.clear), t); bare = false; }
+}
+// A whole surface in one colour, as text layers are shown: five times with small shifts, four of them for the black edge. The corners are written once per picture, in the surface's own places; the GE moves them and has the colour as a setting
+struct Bare { uint16_t u, v; float x, y, z; }; enum { VB = GU_TEXTURE_16BIT | GU_VERTEX_32BITF | GU_INDEX_16BIT | GU_TRANSFORM_3D };
+// The rectangles of a surface that hold anything, for a tilted copy. Where a corner of one lies on the edge of another, that one gets a corner there too: else the rounding of the corners leaves fine gaps between them, or draws points twice
+struct Cell { short x0, y0, x1, y1, tile; }; static std::vector<Cell> cells; static uint32_t corners[257][4];      // a bit for every place, 8 points apart, in rows 4 points apart
+static bool cellsOf(Surf& f, int l, int tp, int r, int b, int wide, int high) {      // inside l,tp..r,b and cut every `wide` points and every `high` from tp, rounded down to 4
+  cells.clear(); if (f.w > 1016 || f.h > 1024) return false; memset(corners, 0, ((f.h + 3) / 4 + 1) * sizeof corners[0]);
+  for (int j = 0; j < f.th; j++) for (int i = 0; i < f.tw; i++) { auto& m = f.t[j * f.tw + i]; if (!m.live && !f.exact) continue; for (uint32_t k : rectsOf(m)) {
+    const int X0 = std::max<int>(l, i * TS + (k & 255)), Y0 = std::max<int>(tp, j * TS + (k >> 8 & 255)), X1 = std::min<int>(r, i * TS + (k & 255) + (k >> 16 & 255)), Y1 = std::min<int>(b, j * TS + (k >> 8 & 255) + (k >> 24));
+    for (int y = Y0, e; y < Y1; y = e) { e = std::min(Y1, (tp & ~3) + ((y - (tp & ~3)) / high + 1) * high); for (int x = X0, q; x < X1; x = q) { q = std::min(X1, (x / wide + 1) * wide); cells.push_back({(short)x, (short)y, (short)q, (short)e, (short)(j * f.tw + i)}); for (int X : {x, q}) for (int Y : {y, e}) if (!(X & 7) && !(Y & 3)) corners[Y >> 2][X >> 8] |= 1u << (X >> 3 & 31); } }
+  } } return true;
+}
+template <class F> static int around(const Cell& c, F put) {          // hands out the corners of quads that fill the cell, returns how many quads
+  short p[2 * 128 + 8][2]; int n = 0; auto is = [](int x, int y) { return corners[y >> 2][x >> 8] >> (x >> 3 & 31) & 1; }; auto add = [&](int x, int y) { p[n][0] = (short)x; p[n++][1] = (short)y; };
+  add(c.x0, c.y0); if (!(c.y0 & 3)) for (int x = (c.x0 & ~7) + 8; x < c.x1; x += 8) if (is(x, c.y0)) add(x, c.y0); add(c.x1, c.y0); if (!(c.x1 & 7)) for (int y = (c.y0 & ~3) + 4; y < c.y1; y += 4) if (is(c.x1, y)) add(c.x1, y);
+  add(c.x1, c.y1); if (!(c.y1 & 3)) for (int x = (c.x1 - 1) & ~7; x > c.x0; x -= 8) if (is(x, c.y1)) add(x, c.y1); add(c.x0, c.y1); if (!(c.x0 & 7)) for (int y = (c.y1 - 1) & ~3; y > c.y0; y -= 4) if (is(c.x0, y)) add(c.x0, y);
+  if (n == 4) { for (auto& q : p) { if (!n--) break; put(q[0], q[1]); } return 1; }
+  const int mx = (c.x0 + c.x1) / 2, my = (c.y0 + c.y1) / 2; int k = 0; for (int i = 0; i < n; i += 2, k++) { put(mx, my); put(p[i][0], p[i][1]); put(p[(i + 1) % n][0], p[(i + 1) % n][1]); const int e = i + 2 <= n ? (i + 2) % n : 0; put(p[e][0], p[e][1]); } return k;      // round its middle
+}
+static bool wholeSurface(Surf& f, const V& a, const V& b, const V& d) {
+  flush(); if (f.shape != frames) {
+    for (auto& m : f.t) if (!m.live && f.clear >> 24) return false; f.runs.clear(); if (!cellsOf(f, 0, 0, f.w, f.h, TS, 4096)) return false;
+    Bare *v0 = (Bare*)(vbuf[buf] + nq * 4), *v = v0, *end = (Bare*)(vbuf[buf] + MAXQ * 4); int tile = -1; for (auto& c : cells) {
+      if (v + 140 * 4 > end) { f.runs.clear(); return false; } if (c.tile != tile || f.runs.back().second.second > IBQ - 140) { tile = c.tile; f.runs.push_back({&f.t[tile], {v, 0}}); }
+      const int X = tile % f.tw * TS, Y = tile / f.tw * TS; f.runs.back().second.second += around(c, [&](int x, int y) { *v++ = {(uint16_t)((x - X) * 32), (uint16_t)((y - Y) * 32), (float)x, (float)y, 0}; });
+    } nq += (int)(((char*)v - (char*)v0 + 4 * sizeof(Vert) - 1) / (4 * sizeof(Vert))); first = nq; f.shape = frames;
+  }
+  if (f.runs.empty()) return true; if (listNear()) spill(); clip(); const float k[6] = {(b.x - a.x) / f.w, (d.x - a.x) / f.h, a.x, (b.y - a.y) / f.w, (d.y - a.y) / f.h, a.y}; ScePspFMatrix4 w; memset(&w, 0, sizeof w); w.x.x = k[0]; w.y.x = k[1]; w.w.x = k[2]; w.x.y = k[3]; w.y.y = k[4]; w.w.y = k[5]; w.z.z = 1; w.w.w = 1; sceGuSetMatrix(GU_MODEL, &w); sceGuColor(colour(a));
+  for (auto& r : f.runs) { apply(stateFor(f.full ? 4 : 2, r.first->px, 0)); gcQuads((const Bare*)r.second.first, r.second.second, k); sceGuDrawArray(GU_TRIANGLES, VB, r.second.second * 6, ib, r.second.first); gs.batches++; gs.quads += r.second.second; }
+  static ScePspFMatrix4 id = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}; sceGuSetMatrix(GU_MODEL, &id); return true;
 }
 __attribute__((noinline, section(".text.zz_same"))) void beSame(const Tex& t, const float* xy, const Px* c, int n) {
   if (!paintScreen || !n) return; const Pic& k = *(const Pic*)t.p; const Part& q = parts[k.first]; const uint16_t U[2] = {(uint16_t)(q.u * 32), (uint16_t)((q.u + t.w) * 32)}, W[2] = {(uint16_t)(q.v * 32), (uint16_t)((q.v + t.h) * 32)};
@@ -247,7 +324,7 @@ Mesh* beMesh(const std::vector<const Tile*>& in) {
 void beMeshFree(Mesh* m) { if (m) { later(m->v, -1); delete m; } }
 void beMeshDraw(Mesh* m, const float* k, float lx, float ly, float hx, float hy) {
   if (!paintScreen || tgt != &screen) return; flush(); if (listNear()) spill(); clip(); ScePspFMatrix4 w; memset(&w, 0, sizeof w); w.x.x = k[0]; w.y.x = k[1]; w.w.x = k[2]; w.x.y = k[3]; w.y.y = k[4]; w.w.y = k[5]; w.z.z = 1; w.w.w = 1; sceGuSetMatrix(GU_MODEL, &w);
-  for (auto& c : m->c) if (c.l <= hx && c.r >= lx && c.t <= hy && c.b >= ly) for (auto& r : c.runs) { if (listNear() || noRoom(r.s)) { spill(); clip(); sceGuSetMatrix(GU_MODEL, &w); } State s = r.s; s.blend = blend; s.fog = fog; s.fc = fogC & 0xffffff; apply(s); for (int a = 0; a < r.n; a += IBQ) sceGuDrawArray(GU_TRIANGLES, VT, std::min((int)IBQ, r.n - a) * 6, ib, m->v + r.first + a * 4); gs.batches++; gs.tileQuads += r.n; }
+  for (auto& c : m->c) if (c.l <= hx && c.r >= lx && c.t <= hy && c.b >= ly) for (auto& r : c.runs) { if (listNear() || noRoom(r.s)) { spill(); clip(); sceGuSetMatrix(GU_MODEL, &w); } State s = r.s; s.blend = blend; s.fog = fog; s.fc = fogC & 0xffffff; apply(s); gcQuads(m->v + r.first, r.n, k); for (int a = 0; a < r.n; a += IBQ) sceGuDrawArray(GU_TRIANGLES, VT, std::min((int)IBQ, r.n - a) * 6, ib, m->v + r.first + a * 4); gs.batches++; gs.tileQuads += r.n; }
   static ScePspFMatrix4 id = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}; sceGuSetMatrix(GU_MODEL, &id);
 }
 Mesh* beQuads(const std::vector<Quad>& in) {
@@ -264,12 +341,22 @@ Mesh* beQuads(const std::vector<Quad>& in) {
 }
 bool beTiled(const Tex& t, int fx, int fy, int w, int h, int cols, int rows, float al, const float* m) {
   if (t.kind != 1) return false; const Pic& k = *(const Pic*)t.p; if (k.n != 1 || t.w > 64) return false; if (!paintScreen) return true;
-  struct Kept { const void* p; int cols, rows; Px c; Mesh* m; }; static std::vector<Kept> kept; V white = {}; white.r = white.g = white.b = 255; white.a = al; Px c = colour(white);
-  for (auto& q : kept) if (q.p == t.p && q.cols == cols && q.rows == rows && q.c == c) { beMeshDraw(q.m, m, -1e9f, -1e9f, 1e9f, 1e9f); return true; }
+  struct Kept { const void* p; int cols, rows; Px c; Mesh* m; bool lines; }; static std::vector<Kept> kept; V white = {}; white.r = white.g = white.b = 255; white.a = al; Px c = colour(white);
+  for (auto& q : kept) if (q.p == t.p && q.cols == cols && q.rows == rows && q.c == c && q.lines == (blend == 3)) { beMeshDraw(q.m, m, -1e9f, -1e9f, 1e9f, 1e9f); return true; }
   if (kept.size() > 7) { beMeshFree(kept[0].m); kept.erase(kept.begin()); }
-  const Part& p = parts[k.first]; int n = cols * rows; Mesh* q = new Mesh; q->v = (Vert*)memalign(64, n * 4 * sizeof(Vert)); if (!q->v) { delete q; return false; } int nv = 0; State s; s.kind = 1; s.p = &sheets[p.sheet]; s.pal = p.pal;
+  const Part& p = parts[k.first];
+  if (blend == 3 && al == 1 && !fog && p.w == w && p.h == h && !p.x && !p.y) {      // the scan lines: every row of the picture has one colour, so plain lines do, and black ones change nothing here. An eighth of the time
+    const Sheet& s = sheets[p.sheet]; const uint8_t* px = pixels(s); const uint32_t* pal = (const uint32_t*)(tex + pals[p.pal]); const int line = s.fmt ? s.w : s.w / 2; bool one = art[p.sheet].px != nullptr; std::vector<Px> row(h);
+    for (int y = 0; y < h && one; y++) for (int x = 0; x < w && one; x++) { const int U = p.u + x, W = p.v + y, b = s.fmt ? U : U >> 1; int v = px[(W / 8 * (line / 16) + b / 16) * 128 + W % 8 * 16 + b % 16]; if (!s.fmt) v = U & 1 ? v >> 4 : v & 15; if (!x) row[y] = pal[v]; one = pal[v] == row[y] && pal[v] >> 24 == 255; }
+    if (one) {
+      std::vector<Vert> v; for (int j = 0; j < rows; j++) for (int y = 0, e; y < h; y = e) { for (e = y + 1; e < h && row[e] == row[y]; e++) {} if (row[y] & 0xffffff) for (int i = 0; i < 4; i++) v.push_back({0, 0, row[y], (float)(fx + (i == 1 || i == 2 ? cols * w : 0)), (float)(j * h + fy + (i > 1 ? e : y)), 0}); }
+      Mesh* q = new Mesh; q->v = (Vert*)memalign(64, std::max<size_t>(1, v.size()) * sizeof(Vert)); if (!q->v) { delete q; return false; } std::copy(v.begin(), v.end(), q->v); State plainOne; plainOne.kind = 0; if (!v.empty()) q->c.push_back({0, 0, cols * w + w, rows * h + h, {{plainOne, 0, (int)v.size() / 4}}});
+      kept.push_back({t.p, cols, rows, c, q, true}); beMeshDraw(q, m, -1e9f, -1e9f, 1e9f, 1e9f); return true;
+    }
+  }
+  int n = cols * rows; Mesh* q = new Mesh; q->v = (Vert*)memalign(64, n * 4 * sizeof(Vert)); if (!q->v) { delete q; return false; } int nv = 0; State s; s.kind = 1; s.p = &sheets[p.sheet]; s.pal = p.pal;
   for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) for (int e = 0; e < 4; e++) { int X = e == 1 || e == 2, Y = e > 1; q->v[nv++] = {(uint16_t)((p.u + X * p.w) * 32), (uint16_t)((p.v + Y * p.h) * 32), c, (float)(i * w + fx + p.x + X * p.w), (float)(j * h + fy + p.y + Y * p.h), 0}; }
-  q->c.push_back({0, 0, cols * w + w, rows * h + h, {{s, 0, n}}}); kept.push_back({t.p, cols, rows, c, q}); beMeshDraw(q, m, -1e9f, -1e9f, 1e9f, 1e9f); return true;
+  q->c.push_back({0, 0, cols * w + w, rows * h + h, {{s, 0, n}}}); kept.push_back({t.p, cols, rows, c, q, blend == 3}); beMeshDraw(q, m, -1e9f, -1e9f, 1e9f, 1e9f); return true;
 }
 // ---- surfaces
 Target* beScreen() { return &screen; }
@@ -295,29 +382,33 @@ static bool greyStamp(const Stamp& s, bool fresh) {                  // the stam
   if (fresh && s.s.kind == 1) { int n = ((const Sheet*)s.s.p)->fmt ? 256 : 16; if (!greyPal) greyPal = (uint32_t**)calloc(nPals, sizeof(void*)); uint32_t*& w = greyPal[s.s.pal]; const uint32_t* c = (const uint32_t*)(tex + pals[s.s.pal]); if (!w && (w = (uint32_t*)memalign(64, n * 4))) for (int j = 0; j < n; j++) w[j] = (c[j] >> 24) * 0x01010101u; if (w) sceGuClutLoad(n / 8, w); }
   Vert *v = vbuf[buf] + nq * 4, *o = vbuf[buf] + s.v * 4; for (int j = 0; j < s.n * 4; j++) { v[j] = o[j]; v[j].c = (o[j].c >> 24) * 0x01010101u; } drawRange(nq, s.n); nq += s.n; return true;
 }
-static void across(int x0, int y0, int x1, int y1, int wide, uint32_t used) {       // from the texture, point by point, where the tile holds anything; wide: points per point
-  int f = nq; for (int x = x0 & ~31; x < x1; x += 32) for (int j = y0 >> 4, e; j * 16 < y1; j = e) {
-    auto in = [&](int k) { return used >> (k * 4 + x / 32) & 1; }; e = j + 1; if (!in(j)) continue; while (e * 16 < y1 && in(e)) e++; if (nq >= MAXQ) { gs.dropped++; break; }
-    int l = std::max(x0, x) * wide, r = std::min(x1, x + 32) * wide, tp = std::max(y0, j * 16), bt = std::min(y1, e * 16); Vert* v = vbuf[buf] + nq++ * 4; for (int i = 0; i < 4; i++) { int X = i == 1 || i == 2 ? r : l, Y = i > 1 ? bt : tp; v[i] = {(uint16_t)(X * 32), (uint16_t)(Y * 32), ~0u, (float)X, (float)Y, 0}; }
+static void across(int x0, int y0, int x1, int y1, int wide, TileMem& m) {       // from the texture, point by point, where the tile holds anything; wide: points per point
+  int f = nq; for (uint32_t k : rectsOf(m)) {
+    int l = std::max<int>(x0, k & 255), r = std::min<int>(x1, (k & 255) + (k >> 16 & 255)), tp = std::max<int>(y0, k >> 8 & 255), bt = std::min<int>(y1, (k >> 8 & 255) + (k >> 24)); if (r <= l || bt <= tp) continue; if (nq >= MAXQ) { gs.dropped++; break; }
+    Vert* v = vbuf[buf] + nq++ * 4; for (int i = 0; i < 4; i++) { int X = (i == 1 || i == 2 ? r : l) * wide, Y = i > 1 ? bt : tp; v[i] = {(uint16_t)(X * 32), (uint16_t)(Y * 32), ~0u, (float)X, (float)Y, 0}; }
   } drawRange(f, nq - f);
 }
 static void aimTile(uint32_t ofs, int wide) { sceGuTexSync(); sceGuDrawBufferList(wide > 1 ? GU_PSM_5650 : GU_PSM_8888, (void*)ofs, TS * wide); sceGuOffset(2048 - TS * wide / 2, 2048 - TS / 2); sceGuViewport(2048, 2048, TS * wide, TS); }
 static void byTable(const uint32_t* look, int psm, int shift, uint32_t from, int w, int lw) {
   if (!gAlpha[255]) for (int i = 0; i < 256; i++) gAlpha[i] = i ? 0xff000000u | (i & 7) << 13 | (i >> 3) << 19 : 0, gBlue[i] = i << 16 | 0xff000000u;
-  sceGuTexSync(); sceGuTexFlush(); sceGuEnable(GU_TEXTURE_2D); sceGuTexMode(psm, 0, 0, GU_FALSE); sceGuClutMode(GU_PSM_8888, shift, 255, 0); sceGuClutLoad(32, look); sceGuTexImage(0, w, TS, w, (void*)(0x04000000 + from)); sceGuTexScale(1024.0f / w, 1024.0f / TS); sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xffffff, 0); }
+  texAlpha(); sceGuTexSync(); sceGuTexFlush(); sceGuEnable(GU_TEXTURE_2D); sceGuTexMode(psm, 0, 0, GU_FALSE); sceGuClutMode(GU_PSM_8888, shift, 255, 0); sceGuClutLoad(32, look); sceGuTexImage(0, w, TS, w, (void*)(0x04000000 + from)); sceGuTexScale(1024.0f / w, 1024.0f / TS); sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xffffff, 0); }
 // Does this chip take one memory for two kinds of picture? Tried once at the start, on a small patch: the PSP does, PPSSPP's usual renderers do not and showed pieces of the logo in green in place of the chapter's name. If not: plain text
 static bool twoKinds;
 static void tryKinds() {
   const uint32_t from = SCRATCH, to = SCRATCH + 32 * TS * 4, third = SCRATCH + 64 * TS * 4, was = 0x11223344; volatile uint32_t* px = (volatile uint32_t*)(0x44000000 + SCRATCH);
-  spill(); for (int i = 0; i < 96 * TS; i++) px[i] = was;
+  TileMem all; useAll(all, true); spill(); for (int i = 0; i < 96 * TS; i++) px[i] = was;
   sceGuDisable(GU_FOG); sceGuDisable(GU_STENCIL_TEST); sceGuPixelMask(0); aimTile(from, 1); for (int i = 0; i < 2; i++) { sceGuScissor(i * 32, 0, 32, 16); sceGuClearColor((i ? 200 : 37) << 16); sceGuClearStencil(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT); }
-  aimTile(to, 2); proj(TS, TS / 2, TS, TS / 2); sceGuScissor(0, 0, 128, 16); sceGuPixelMask(0x001fff); sceGuEnable(GU_ALPHA_TEST); byTable(gAlpha, GU_PSM_T16, 0, from, TS * 2, 8); across(0, 0, 64, 16, 2, ~0u); sceGuPixelMask(0);
-  aimTile(third, 1); proj(TS / 2, TS / 2, TS / 2, TS / 2); sceGuScissor(0, 0, 64, 16); sceGuDisable(GU_ALPHA_TEST); byTable(gBlue, GU_PSM_T32, 24, to, TS, 7); across(0, 0, 64, 16, 1, ~0u); sceGuEnable(GU_ALPHA_TEST); sceGuTexSync(); sceGuTexFlush();
+  aimTile(to, 2); proj(TS, TS / 2, TS, TS / 2); sceGuScissor(0, 0, 128, 16); sceGuPixelMask(0x001fff); sceGuEnable(GU_ALPHA_TEST); byTable(gAlpha, GU_PSM_T16, 0, from, TS * 2, 8); across(0, 0, 64, 16, 2, all); sceGuPixelMask(0);
+  aimTile(third, 1); proj(TS / 2, TS / 2, TS / 2, TS / 2); sceGuScissor(0, 0, 64, 16); sceGuDisable(GU_ALPHA_TEST); byTable(gBlue, GU_PSM_T32, 24, to, TS, 7); across(0, 0, 64, 16, 1, all); sceGuEnable(GU_ALPHA_TEST); sceGuTexSync(); sceGuTexFlush();
   on = State(); onScreen(); spill(); int bad = 0;
   for (int y = 0; y < 16; y++) for (int x = 0; x < 64; x++) { uint32_t v = x < 32 ? 37 : 200; bad += px[(32 + y) * TS + x] != (v << 24 | (was & 0xffffff)); bad += (px[(64 + y) * TS + x] & 0xffffff) != v << 16; }
-  twoKinds = !bad; pspLog("letters: %s (%d of 2048 points wrong, %08x %08x)\n", bad ? "plain" : "exact", bad, (unsigned)px[32 * TS + 40], (unsigned)px[64 * TS + 40]);
+  twoKinds = !bad;
+#ifdef GECOUNT
+  extern bool gcPlain; twoKinds = !gcPlain;      // the model has no chip to try it on
+#endif
+  pspLog("letters: %s (%d of 2048 points wrong, %08x %08x)\n", bad ? "plain" : "exact", bad, (unsigned)px[32 * TS + 40], (unsigned)px[64 * TS + 40]);
 }
-static void alphaTile(Surf* f, uint32_t at, uint32_t help, int X, int Y, int x0, int y0, int x1, int y1, bool fresh, uint32_t used) {      // at, help: the tile and the second one in video memory. fresh: nothing but the clear colour was there
+static void alphaTile(Surf* f, uint32_t at, uint32_t help, int X, int Y, int x0, int y0, int x1, int y1, bool fresh, TileMem& used) {      // at, help: the tile and the second one in video memory. fresh: nothing but the clear colour was there
   sceGuDisable(GU_FOG); aimTile(help, 1); proj(TS / 2, TS / 2, TS / 2, TS / 2); sceGuScissor(x0, y0, x1 - x0, y1 - y0); sceGuClearColor(fresh ? (f->clear >> 24) << 16 : 0); sceGuClearStencil(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
   if (!fresh) { sceGuDisable(GU_ALPHA_TEST); byTable(gBlue, GU_PSM_T32, 24, at, TS, 7); across(x0, y0, x1, y1, 1, used); }
   proj(X + TS / 2, Y + TS / 2, TS / 2, TS / 2); sceGuPixelMask(0xff00ffff); sceGuStencilOp(GU_KEEP, GU_KEEP, GU_KEEP); on = State();
@@ -333,11 +424,16 @@ static void commit(Surf* f) {                                        // GE only:
     if (x1 <= x0) continue; if (!m.px && !newTile(m, f->full)) { gs.dropped++; continue; } if (listNear()) { spill(); enter(); } bool direct = m.mem == VID; if (f->full) sceGuDrawBufferList(psm, (void*)(direct ? (uint32_t)m.px - 0x04000000 : SCRATCH), TS);
     if (m.live && !direct) { x0 &= ~7; x1 = (x1 + 7) & ~7; sceGuCopyImage(psm, x0, y0, x1 - x0, y1 - y0, TS, m.px, x0, y0, TS, vs); sceGuTexSync(); on.kind = -1; }
     sceGuScissor(0, 0, TS, TS); proj(X + TS / 2, Y + TS / 2, TS / 2, TS / 2);
-    const bool fresh = !m.live; if (!m.live) { x0 = y0 = 0; x1 = y1 = TS; sceGuClearColor(f->clear); sceGuClearStencil(f->clear >> 24); sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT); m.live = true; m.least = m.most = f->clear >> 24; if (f->clear >> 24) m.used = ~0u; }
+    const bool fresh = !m.live; if (!m.live) { x0 = y0 = 0; x1 = y1 = TS; sceGuClearColor(f->clear); sceGuClearStencil(f->clear >> 24); sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT); m.live = true; m.least = m.most = f->clear >> 24; if (f->clear >> 24) useAll(m, true); }
     sceGuScissor(x0, y0, x1 - x0, y1 - y0);
     const uint32_t at = direct ? (uint32_t)m.px - 0x04000000 : SCRATCH; uint32_t help = direct ? (uint32_t)SCRATCH : freeTiles[VID].empty() ? 0 : (uint32_t)freeTiles[VID].back() - 0x04000000; bool any = false; int bx0 = TS, by0 = TS, bx1 = 0, by1 = 0;
     if (!f->full || roughText || !twoKinds) help = 0; if (help) for (auto& s : stamps) if (s.x1 > X && s.y1 > Y && s.x0 < X + TS && s.y0 < Y + TS) { if (s.s.kind > 1 || s.s.blend > 1 || nq + 1000 > MAXQ) { help = 0; break; } any = any || partial(s); bx0 = std::min(bx0, std::max(0, s.x0 - X)); by0 = std::min(by0, std::max(0, s.y0 - Y)); bx1 = std::max(bx1, std::min((int)TS, s.x1 - X)); by1 = std::max(by1, std::min((int)TS, s.y1 - Y)); }
     const bool exactA = help && any;
+#ifdef GECOUNT
+    { static std::unordered_map<const void*, std::pair<uint32_t, uint32_t>> was; uint32_t h = 7, g = 7; double px = 0; auto mixin = [](uint32_t& q, uint32_t v) { q = (q ^ v) * 16777619u; };
+      for (auto& s : stamps) if (s.x1 > X && s.y1 > Y && s.x0 < X + TS && s.y0 < Y + TS) { px += (s.x1 - s.x0) * (s.y1 - s.y0); mixin(h, (uint32_t)s.s.p); mixin(h, s.s.pal * 16 + s.s.blend); for (int q = s.v * 4; q < (s.v + s.n) * 4; q++) { const Vert& w = vbuf[buf][q]; uint32_t b[2]; memcpy(b, &w.x, 8); mixin(h, b[0]); mixin(h, b[1]); mixin(h, w.u << 16 | w.v); mixin(h, w.c >> 24); mixin(g, w.c); } } mixin(g, h);
+      auto& o = was[&m]; if (gcTileLog) pspLog("tile %d %.0f %s\n", exactA, px, o.first != h ? "moved" : o.second != g ? "coloured" : "same"); o = {h, g}; }
+#endif
     for (auto& s : stamps) if (s.x1 > X && s.y1 > Y && s.x0 < X + TS && s.y0 < Y + TS) { if (listNear() || noRoom(s.s)) { spill(); enter(); if (f->full) sceGuDrawBufferList(psm, (void*)(direct ? (uint32_t)m.px - 0x04000000 : SCRATCH), TS); proj(X + TS / 2, Y + TS / 2, TS / 2, TS / 2); sceGuScissor(x0, y0, x1 - x0, y1 - y0); } apply(s.s); if (exactA) sceGuStencilOp(GU_KEEP, GU_KEEP, GU_KEEP); else if (s.s.blend == 3) sceGuStencilOp(GU_KEEP, GU_KEEP, s.zero ? GU_ZERO : GU_KEEP); else {
       // GameMaker: alpha = own * own + there * (1 - own). The chip writes one number for the whole stamp, so "there" is what the tile had everywhere, or for copies on top of each other (the same text a point or two further) the highest
       auto level = [&](int there) { return (s.al * s.al + there * (255 - s.al) + 127) / 255; }; auto over = [](int from, int to, int at, int size) { return (at ? from < at : !from) && (at + TS < size ? to - 2 >= at + TS : to >= size); }; bool all = s.all && s.n == 1 && over(s.x0, s.x1, X, f->w) && over(s.y0, s.y1, Y, f->h);
@@ -346,7 +442,7 @@ static void commit(Surf* f) {                                        // GE only:
       if (grow) { sceGuStencilOp(GU_KEEP, GU_KEEP, GU_KEEP); drawRange(s.v, s.n); sceGuPixelMask(0xffffff); }      // over something stronger: the colour first, then the alpha only where it grows
       sceGuStencilFunc(grow ? GU_GREATER : GU_ALWAYS, al, 0xff); sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE); if (all) m.least = m.most = al; else m.most = std::max<int>(m.most, al), m.least = std::min<int>(m.least, al);
     } drawRange(s.v, s.n); sceGuPixelMask(0); sceGuStencilFunc(GU_ALWAYS, 0xff, 0xff); gs.stamps++; }
-    if (exactA) { if (listNear()) { spill(); enter(); } helped = true; alphaTile(f, at, help, X, Y, bx0, by0, bx1, by1, fresh, m.used); m.least = 0; m.most = 255; enter(); }
+    if (exactA) { if (listNear()) { spill(); enter(); } helped = true; alphaTile(f, at, help, X, Y, bx0, by0, bx1, by1, fresh, m); m.least = 0; m.most = 255; enter(); }
     if (!direct) { sceGuTexSync(); sceGuCopyImage(psm, x0, y0, x1 - x0, y1 - y0, TS, vs, x0, y0, TS, m.px); sceGuTexSync(); }
   }
   sceGuTexFlush(); sceGuDisable(GU_STENCIL_TEST); stamps.clear(); on = State(); onScreen();
@@ -356,7 +452,7 @@ void beAim(Target* t) { if (!open_) return; if (t == tgt) { flush(); return; }  
 void beClear(Px c) {
   if (!open_) { if (tgt && tgt != &screen) ((Surf*)tgt)->clear = c; return; }
   if (tgt == &screen) { if (!paintScreen) return; flush(); sceGuScissor(0, 0, 480, 272); sceGuClearColor(c | 0xff000000u); sceGuClear(GU_COLOR_BUFFER_BIT); clipNow[0] = -1; return; }
-  Surf* s = (Surf*)tgt; forget(s); s->clear = c; for (auto& m : s->t) { m.live = false; m.used = 0; }
+  Surf* s = (Surf*)tgt; forget(s); s->clear = c; for (auto& m : s->t) { m.live = false; useAll(m, false); } s->shape = -1;
 }
 // ---- the credits' light and names
 // The game: two layers a and b of 1440 x 810. Every step b = a over b, a = black with alpha 0.1, the spots, plus b enlarged by 1.02 and multiplied by its own alpha; shown at a third, every ninth point. Bright places stay bright and grow, dark ones die.
@@ -378,11 +474,22 @@ void beGlowStart(Target* text) {
 }
 void beGlowStop() { if (!glowOn) return; glowOn = false; gText = nullptr; for (auto* s : every) if (s->exact) forget(s), s->exact = false; for (auto* p : gTiles) freeTiles[VID].push_back(p); gTiles.clear(); gSteps.clear(); for (auto& k : gArt) later(k.second, -1); gArt.clear(); }
 void beGlowStep() { if (!glowOn) return; if (gSteps.size() >= 8) gSteps.erase(gSteps.begin()); gSteps.emplace_back(); } void beGlowSpot(const Spot& s) { if (!gSteps.empty()) gSteps.back().push_back(s); }
+struct Hull { int n = 0; float u[24], v[24]; }; static std::unordered_map<int, Hull> gHull;      // a line round all that a spot's picture shows, one point wider for the smoothing: most of the square is empty
+static void hullOf(Hull& h, const uint8_t* o, int w, int hgt) {
+  struct P { int x, y; }; std::vector<P> p, q; for (int y = 0; y < 96; y++) { int l = 96, r = -1; for (int x = 0; x < 96; x++) if (o[(y / 8 * 3 + x / 32) * 128 + y % 8 * 16 + x / 2 % 16] >> (x & 1) * 4 & 15) l = std::min(l, x), r = x; if (r >= 0) for (int k : {y - 1, y + 2}) p.push_back({std::max(l - 1, 0), std::clamp(k, 0, hgt)}), p.push_back({std::min(r + 2, w), std::clamp(k, 0, hgt)}); }
+  h.n = 0; if (p.empty()) return; std::sort(p.begin(), p.end(), [](const P& a, const P& b) { return a.x != b.x ? a.x < b.x : a.y < b.y; }); auto turn = [](const P& a, const P& b, const P& c) { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); };
+  for (int side = 0; side < 2; side++) { size_t base = q.size(); for (auto& c : p) { while (q.size() >= base + 2 && turn(q[q.size() - 2], q.back(), c) <= 0) q.pop_back(); q.push_back(c); } q.pop_back(); std::reverse(p.begin(), p.end()); }
+  while (q.size() > 12) {                                           // few corners: leave out an edge by lengthening its neighbours, where that adds least
+    size_t best = q.size(); double least = 1e9; P at{}; for (size_t i = 0; i < q.size(); i++) { const P &a = q[(i + q.size() - 1) % q.size()], &b = q[i], &c = q[(i + 1) % q.size()], &d = q[(i + 2) % q.size()]; double x1 = b.x - a.x, y1 = b.y - a.y, x2 = c.x - d.x, y2 = c.y - d.y, det = x2 * y1 - x1 * y2; if (std::fabs(det) < 1e-6) continue; double s = (x2 * (d.y - b.y) - y2 * (d.x - b.x)) / det; if (s < 0) continue; double X = b.x + x1 * s, Y = b.y + y1 * s; if (X < 0 || Y < 0 || X > w || Y > hgt) continue; double add = std::fabs((c.x - b.x) * (Y - b.y) - (c.y - b.y) * (X - b.x)); if (add < least) { least = add; best = i; at = {(int)std::lround(X), (int)std::lround(Y)}; } }
+    if (best == q.size()) break; size_t nx = (best + 1) % q.size(); q[best] = at; q.erase(q.begin() + nx);
+  }
+  if (q.size() < 3 || q.size() > 24) { q = {{0, 0}, {w, 0}, {w, hgt}, {0, hgt}}; } for (auto& c : q) h.u[h.n] = c.x, h.v[h.n++] = c.y;
+}
 static uint8_t* spotArt(const Spot& s) {                             // 96 x 96 points like the game's picture, whose edge is empty all round: smooth scaling needs that
   auto f = gArt.find(s.pix); if (f != gArt.end()) return f->second; uint8_t* o = (uint8_t*)memalign(64, 48 * 96); if (!o) return nullptr; memset(o, 0, 48 * 96); const Pic& k = pics[s.pix];
   for (int i = 0; i < k.n; i++) { const Part& p = parts[k.first + i]; const Sheet& h = sheets[p.sheet]; const uint8_t* px = pixels(h); if (!art[p.sheet].px) continue; const uint32_t* pal = (const uint32_t*)(tex + pals[p.pal]); int line = h.fmt ? h.w : h.w / 2;
     for (int y = 0; y < p.h; y++) for (int x = 0; x < p.w; x++) { int U = p.u + x, W = p.v + y, bx = h.fmt ? U : U / 2, v = px[(W / 8 * (line / 16) + bx / 16) * 128 + W % 8 * 16 + bx % 16]; if (!h.fmt) v = U & 1 ? v >> 4 : v & 15; int X = p.x + x, Y = p.y + y; if (X < 96 && Y < 96) o[(Y / 8 * 3 + X / 32) * 128 + Y % 8 * 16 + X / 2 % 16] |= ((pal[v] >> 24) + 1) / 32 << (X & 1) * 4; } }
-  sceKernelDcacheWritebackRange(o, 48 * 96); return gArt[s.pix] = o;
+  hullOf(gHull[s.pix], o, std::min(s.w, 96), std::min(s.h, 96)); sceKernelDcacheWritebackRange(o, 48 * 96); return gArt[s.pix] = o;
 }
 static void onto(uint32_t ofs, int rows, int top) { sceGuTexSync(); sceGuDrawBufferList(GU_PSM_8888, (void*)ofs, 512); sceGuOffset(2048 - 240, 2048 - rows / 2); sceGuViewport(2048, 2048, 480, rows); sceGuScissor(0, 0, 480, rows); proj(240, top + rows / 2, 240, rows / 2); clipNow[0] = -1; }
 static void from(uint32_t ofs, const uint32_t* look = nullptr, int shift = 0) {      // a layer as texture; look: through this table, by one byte of each point
@@ -394,16 +501,16 @@ template <class F> static void sheet(int l, int tp, int r, int b, int top, Px c,
 }
 static void same_(float x, float y, float* p) { p[0] = x; p[1] = y; }
 static void plus() { sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xffffff, 0xffffff); } static void times() { sceGuBlendFunc(GU_ADD, GU_FIX, GU_SRC_COLOR, 0, 0); }
-static void plain() { sceGuDisable(GU_ALPHA_TEST); sceGuEnable(GU_TEXTURE_2D); sceGuTexFilter(GU_NEAREST, GU_NEAREST); }
+static void plain() { texAlpha(); sceGuDisable(GU_ALPHA_TEST); sceGuEnable(GU_TEXTURE_2D); sceGuTexFilter(GU_NEAREST, GU_NEAREST); }
 static void glowStep(const std::vector<Spot>& l) {
   uint32_t S = gCur ? LAYER1 : LAYER0, D = gCur ? LAYER0 : LAYER1; plain(); if (glowLost) { onto(S, GROWS, GTOP); sceGuClearColor(0); sceGuClearStencil(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT); glowLost = false; gPhase = 0; gZoom = 1; }
   gZoom *= 1.02f; const float z = gZoom; const bool grow = ++gPhase >= EVERY; if (grow) gPhase = 0, gZoom = 1, gGrown++; const float k = 1 / gZoom;
   onto(D, GROWS, GTOP); sceGuClearColor(26 << 16); sceGuClearStencil(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
   sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0); sceGuTexFilter(GU_LINEAR, GU_LINEAR); sceGuTexMode(GU_PSM_T4, 0, 0, GU_TRUE); sceGuClutMode(GU_PSM_8888, 0, 255, 0); sceGuClutLoad(2, gSpotPal); sceGuTexScale(8, 8);
   for (auto& s : l) {
-    uint8_t* px = spotArt(s); if (!px || nq >= MAXQ) { gs.dropped++; continue; } float c = std::cos(s.angle * .017453293f), n = std::sin(s.angle * .017453293f), m = s.scale * k, X = GCX + (s.x - GCX) * k, Y = GCY + (s.y - GCY) * k; float lo = 1e9f, hi = -1e9f; Vert* v = vbuf[buf] + nq * 4; Px t = 0xffff00ffu | (s.c >> 16 & 255) << 8;
-    for (int i = 0; i < 4; i++) { float u = i == 1 || i == 2 ? std::min(s.w, 96) : 0, w = i > 1 ? std::min(s.h, 96) : 0, dx = (u - s.ox) * m, dy = (w - s.oy) * m; v[i] = {(uint16_t)(u * 32), (uint16_t)(w * 32), t, X + c * dx + n * dy, Y - n * dx + c * dy, 0}; lo = std::min(lo, v[i].y); hi = std::max(hi, v[i].y); }
-    if (hi <= GTOP || lo >= GTOP + GROWS) continue; sceGuTexFlush(); sceGuTexImage(0, 128, 128, 96, px); drawRange(nq++, 1);
+    uint8_t* px = spotArt(s); if (!px || nq >= MAXQ) { gs.dropped++; continue; } float c = std::cos(s.angle * .017453293f), n = std::sin(s.angle * .017453293f), m = s.scale * k, X = GCX + (s.x - GCX) * k, Y = GCY + (s.y - GCY) * k; float lo = 1e9f, hi = -1e9f; Px t = 0xffff00ffu | (s.c >> 16 & 255) << 8;
+    const Hull& o = gHull[s.pix]; if (!o.n || nq + 11 > MAXQ) continue; Vert e[24]; for (int i = 0; i < o.n; i++) { float u = o.u[i], w = o.v[i], dx = (u - s.ox) * m, dy = (w - s.oy) * m; e[i] = {(uint16_t)(u * 32), (uint16_t)(w * 32), t, X + c * dx + n * dy, Y - n * dx + c * dy, 0}; lo = std::min(lo, e[i].y); hi = std::max(hi, e[i].y); }
+    if (hi <= GTOP || lo >= GTOP + GROWS) continue; sceGuTexFlush(); sceGuTexImage(0, 128, 128, 96, px); int f = nq; for (int i = 1; i + 1 < o.n; i += 2) { Vert* v = vbuf[buf] + nq++ * 4; v[0] = e[0]; v[1] = e[i]; v[2] = e[i + 1]; v[3] = e[std::min(i + 2, o.n - 1)]; } drawRange(f, nq - f);
   }
   plus(); sceGuTexFilter(grow ? GU_LINEAR : GU_NEAREST, grow ? GU_LINEAR : GU_NEAREST); from(S); if (grow) sheet(0, GTOP, 480, GTOP + GROWS, GTOP, ~0u, [z](float x, float y, float* p) { p[0] = GCX + (x - GCX) * z; p[1] = GCY + (y - GCY) * z; }); else sheet(0, GTOP, 480, GTOP + GROWS, GTOP, ~0u, same_);
   sceGuTexFilter(GU_NEAREST, GU_NEAREST); times(); sceGuTexSync(); from(D, gGrey[gPhase == EVERY - 1 && gGrown % 3 < 2], 16); sheet(0, GTOP, 480, GTOP + GROWS, GTOP, ~0u, same_); gCur ^= 1;      // each point reads only itself, before it is written. The chip rounds down, the PC to the nearest, and light near the tipping point would die: before two of three enlargements the factor .996 is left out, which makes up for it
@@ -422,14 +529,18 @@ static void names(Surf& f, int top, int rows, bool grey) {
     greyStamp(s, !(on == s.s));
   } sceGuDisable(GU_FOG); plain();
 }
+template <class F> static void letters(int from, int to, int top, Px c, F at) {      // like sheet(), but only the cells between these rows
+  int f = nq; for (auto& q : cells) if (q.y0 >= from && q.y1 <= to) { if (nq + 140 > MAXQ) { gs.dropped++; break; } Vert* v = vbuf[buf] + nq * 4; nq += around(q, [&](int x, int y) { float p[2]; at((float)x, (float)y, p); *v++ = {(uint16_t)(x * 32), (uint16_t)((y - top) * 32), c, p[0], p[1], 0}; }); }
+  drawRange(f, nq - f);
+}
 static void exact(Surf& f, const V& a, const V& b, const V& d) {
-  flush(); if (f.stamps.empty() || !glowOn) return; int l = 480, tp = GTOP + GROWS, r = 0, bt = GTOP; for (auto& s : f.stamps) l = std::min<int>(l, s.x0), r = std::max<int>(r, s.x1), tp = std::min<int>(tp, s.y0), bt = std::max<int>(bt, s.y1); l = std::max(l, 0); r = std::min(r, 480); tp = std::max<int>(tp, GTOP); bt = std::min<int>(bt, GTOP + GROWS); if (r <= l || bt <= tp) return;
+  flush(); if (f.stamps.empty() || !glowOn) return; int l = 480, tp = GTOP + GROWS, r = 0, bt = GTOP; for (auto& s : f.stamps) l = std::min<int>(l, s.x0), r = std::max<int>(r, s.x1), tp = std::min<int>(tp, s.y0), bt = std::max<int>(bt, s.y1); l = std::max(l, 0) & ~7; r = std::min((r + 7) & ~7, 480); tp = std::max<int>(tp & ~3, GTOP); bt = std::min<int>((bt + 3) & ~3, GTOP + GROWS); const int y0 = tp & ~3; if (r <= l || bt <= tp) return; static_assert(!(NROWS & 3)); if (!cellsOf(f, l, tp, r, bt, 32, NROWS)) return;
   const uint32_t A = gCur ? LAYER0 : LAYER1; auto empty = [] { sceGuClearColor(0); sceGuClearStencil(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT); }; const float iw = 1.0f / f.w, ih = 1.0f / f.h; auto at = [&](float x, float y, float* p) { p[0] = a.x + (b.x - a.x) * x * iw + (d.x - a.x) * y * ih; p[1] = a.y + (b.y - a.y) * x * iw + (d.y - a.y) * y * ih; };
   if (listNear()) spill(); if (!f.ready) { onto(A, GROWS, GTOP); sceGuScissor(l, tp - GTOP, r - l, bt - tp); empty(); names(f, GTOP, GROWS, true); f.ready = true; }
-  onScreen(); clip(); plain(); sceGuBlendFunc(GU_ADD, GU_FIX, GU_ONE_MINUS_SRC_COLOR, 0, 0); sceGuTexSync(); from(A); sheet(l, tp, r, bt, GTOP, ~0u, at); const Px c = colour(a) | 0xff000000u;
-  if (c & 0xffffff) for (int y = tp; y < bt; y += NROWS) {
-    int e = std::min(bt, y + NROWS); onto(SCRATCH, NROWS, y); sceGuScissor(l, 0, r - l, e - y); empty(); names(f, y, NROWS, false); times(); sceGuTexSync(); from(A); sheet(l, y, r, e, GTOP, ~0u, same_);
-    onScreen(); clip(); plus(); sceGuTexSync(); from(SCRATCH); sheet(l, y, r, e, y, c, at);
+  onScreen(); clip(); plain(); sceGuBlendFunc(GU_ADD, GU_FIX, GU_ONE_MINUS_SRC_COLOR, 0, 0); sceGuTexSync(); from(A); letters(tp, bt, GTOP, ~0u, at); const Px c = colour(a) | 0xff000000u;
+  if (c & 0xffffff) for (int y = y0; y < bt; y += NROWS) {
+    int e = std::min(bt, y + NROWS); onto(SCRATCH, NROWS, y); sceGuScissor(l, 0, r - l, e - y); empty(); names(f, y, NROWS, false); times(); sceGuTexSync(); from(A); letters(y, e, GTOP, ~0u, same_);
+    onScreen(); clip(); plus(); sceGuTexSync(); from(SCRATCH); letters(y, e, y, c, at);
   } back();
 }
 // ---- frames
@@ -444,7 +555,10 @@ static Px* readScreen(uint32_t ofs) {                                // the GE c
   sceGuStart(GU_DIRECT, l); sceGuCopyImage(GU_PSM_8888, 0, 0, 480, 272, 512, (void*)(0x04000000 + ofs), 0, 0, 512, p); sceGuTexSync(); sceGuFinish(); wait(); sceKernelDcacheInvalidateRange(p, FB); return p;
 }
 int beGrab(Target* s, int x, int y, int w, int h) {
-  if (!open_) return -1; runNow(); reap(true); Own* o = new Own{w, h, (w + 7) & ~7, nullptr}; int size = (o->bw * h * 4 + 63) & ~63; o->px = (Px*)memalign(64, size); if (!o->px && gfxGiveBack()) o->px = (Px*)memalign(64, size); if (!o->px && art[nSheets].last != KEPT) if ((o->px = (Px*)artRoom(nSheets, size, 0))) art[nSheets].last = KEPT, inArena = o;      // no piece of 0.5 MB left after hours of play: among the unpacked sheets
+  if (!open_) return -1; if (s == &screen && tgt == &screen) if (Px* p = (Px*)memalign(64, (((w + 7) & ~7) * h * 4 + 63) & ~63)) {      // for the pause menu: the GE copies it on its way, nobody waits for it, and its alpha bytes are not looked at (solid)
+    Own* o = new Own{w, h, (w + 7) & ~7, p}; o->solid = true; sceKernelDcacheWritebackInvalidateRange(p, ((((w + 7) & ~7) * h * 4 + 63) & ~63)); /* else old contents of this memory, still in the cache, could be written over the picture later */ flush(); if (listNear()) spill(); sceGuCopyImage(GU_PSM_8888, x, y + 1, w, h, 512, (void*)(0x04000000 + drawOfs), 0, 0, o->bw, p); sceGuTexSync(); sceGuTexFlush(); on.kind = -1; own.push_back(o); return -1 - (int)own.size();
+  }
+  runNow(); reap(true); Own* o = new Own{w, h, (w + 7) & ~7, nullptr}; int size = (o->bw * h * 4 + 63) & ~63; o->px = (Px*)memalign(64, size); if (!o->px && gfxGiveBack()) o->px = (Px*)memalign(64, size); if (!o->px && art[nSheets].last != KEPT) if ((o->px = (Px*)artRoom(nSheets, size, 0))) art[nSheets].last = KEPT, inArena = o;      // no piece of 0.5 MB left after hours of play: among the unpacked sheets
   if (!o->px) { delete o; start(); return -1; }
   if (s == &screen) {                                                // the GE copies it out: emulators do not keep video memory readable
     static uint32_t l[64] __attribute__((aligned(64))); sceKernelDcacheWritebackInvalidateRange(o->px, size); sceGuStart(GU_DIRECT, l); sceGuCopyImage(GU_PSM_8888, x, y + 1, w, h, 512, (void*)(0x04000000 + drawOfs), 0, 0, o->bw, o->px); sceGuTexSync(); sceGuFinish(); wait(); sceKernelDcacheInvalidateRange(o->px, size);
@@ -476,10 +590,13 @@ static void show(uint32_t ofs) { sceDisplaySetFrameBuf((void*)(0x44000000 + ofs)
 void beBegin() { gs.quads = gs.batches = gs.stamps = gs.tileQuads = 0; reap(false); }
 void beEnd() {
   if (!open_) return; if (!paintScreen) { gs.wait = 0; return; }                 // skipped picture: surface work stays in the open list for the next one
-  flush(); while (!waiting.empty()) commit(waiting.back()); gs.listMost = std::max(gs.listMost, sceGuCheckList()); gs.quadMost = std::max(gs.quadMost, nq); sceGuFinish(); open_ = false; uint32_t a = now(); wait(); const bool fits = gfxDirect && gfxVsync && gfxShotName.empty() && a - vbl + lastGe < 14500; bool drop = false;
+  flush(); while (!waiting.empty()) commit(waiting.back()); gs.listMost = std::max(gs.listMost, sceGuCheckList()); gs.quadMost = std::max(gs.quadMost, nq); sceGuFinish(); open_ = false; gcPicture(); uint32_t a = now(); wait(); const bool fits = gfxDirect && gfxVsync && gfxShotName.empty() && a - vbl + lastGe < 14500; bool drop = false;
   if (direct && fits) { gs.early++; kick(); wait(); lastGe = geEnd - geStart; vblank(); show(drawOfs); }
   else if (direct) { gs.back++; kick(); direct = false; easy = 0; if (now() - vbl < 16000) vblank(); }      // too slow for that: back to drawing during the next step. This buffer is not on the screen, so it may start at once
   else { lastGe = geEnd - geStart; vblank(); show(drawOfs ? 0 : FB); kick(); easy = fits ? easy + 1 : 0; if (easy >= 30) direct = drop = true; }      // going over: the next picture replaces this one before it was shown
+#ifdef GECOUNT
+  lastGe = 1000;      // the model has no chip
+#endif
   // half see-through text costs the chip up to a third more: a room where that is too much goes on without
   { static int room = -1, slow; if (room != (int)R.room) room = (int)R.room, slow = 0, roughText = false; if (helped && lastGe > 15500 && ++slow == 4) roughText = true, pspLog("the chip took %d us: plain text from now on in this room\n", (int)lastGe); helped = false; }
   gs.ge = lastGe; gs.wait = now() - a; buf ^= 1; if (!drop) drawOfs = drawOfs ? 0 : FB; frames++; nq = 0; for (auto* s : every) if (s->exact) forget(s);      // its corners were in this picture's list

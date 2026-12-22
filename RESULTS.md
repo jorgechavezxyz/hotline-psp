@@ -453,3 +453,20 @@ The exact slanted letters need a chip that takes one memory for two picture form
 - The clock is set again if it is ever found below 330 MHz; the sound output is opened anew after 50 errors in a row, the music decoder after 25 failed tries.
 - New button script `wake`: files closed, video memory wiped, clock down, no "resume complete" or a late one; title, two levels, a home, the credits. PPSSPP cannot really sleep, so the real PSP has the last word.
 - Full test: 22 of 22.
+
+### Menus (2026-12-22, PSP model and PPSSPP; the chip's times are estimates from counted points, fitted to times of the real PSP)
+The user found opening the pause menu laggy. The menu itself was cheap; the step that opens it was not: 17.6 ms of CPU, plus two waits for the GE.
+- The picture behind the menu is now copied by the GE inside the normal drawing list, without waiting and without the CPU touching every point. The search for unused surfaces (5 ms) is left out on the way into the pause menu and back.
+- Times are kept as counts instead of lists, so the report about a room no longer sorts thousands of numbers (9 ms), and it is written 45 steps after the room was left. New line in the log: `enter ROOM took N ms, ...; then the worst step ..., GE ..., pictures skipped`.
+- Text layers are copied only where they hold something (blocks of 8 x 4 points), and their five copies share the corners. Neighbouring pieces must share corners on a tilted copy: without that, rounding leaves gaps (seen as bright and black lines in the credits' names; fixed by `cellsOf`/`around`).
+- Scan lines are drawn as lines without a texture, in every room: 1.6 -> 0.3 ms. The credits' light spots are drawn within their outline instead of the whole square.
+
+| ms | opening | back | pause | title | controls | levels | score | unlock | credits | band |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CPU before | 17.6 | 9.9 | 6.6 | 10.8 | 10.1 | 7.8 | 8.9 | | 9.2 | 9.2 |
+| CPU now | 6.9 | 10.0 | 5.9 | 8.5 | 8.8 | 7.4 | 10.3 | | 9.5 | 10.6 |
+| GE before | | | 6.0 | 16.3 | 15.5 | 9.8 | 11.7 | 9.8 | 19.7 | 9.7 |
+| GE now | | | 3.8 | 13.3 | 8.6 | 7.2 | 9.8 | 7.2 | 14.3 | 8.9 |
+
+Pictures against v1.0 (285, exact renderer): pause, level select, chapter, unlock and most others identical to the point; tilted text differs by rounding in up to 0.8% of the points; distance to the Mac's pictures the same or smaller (0.397/0.491/0.411/1.954% of points off; v1.0: 0.397/0.495/0.412/1.954%). Two level pictures had the first scan lines one row off in v1.0 and are right now.
+Tools: `COUNT=1 ./build_psp.sh` (counts points, runtime/gecount.h), `tools/menus.py` (recordings of menus), `tools/gefit.py` (points to time).

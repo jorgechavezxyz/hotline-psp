@@ -87,7 +87,7 @@ static void leave(u32 to) {
   int k = (int)st.size() - 1; while (k >= 0 && k > (int)st.size() - 6 && !(st[k].ra == to && st[k].sp == R[29])) k--; if (k < 0 || !(st[k].ra == to && st[k].sp == R[29])) return;
   while ((int)st.size() > k) { Fr f = st.back(); st.pop_back(); int s = symOf[f.f >> 2]; depth[s]--; if (on && !depth[s]) P->inc[f.f] += cyc - f.c0, P->incCalls[f.f]++;
     if (f.f == aDraw) { lastDraw = cyc - drawC0; lastDrawI = icount - drawI0; lastDrawD = nDM + nIM - drawD0; phase = 0; P = &pf[set_ * 2]; }
-    if (f.f == aStep) { on = false; if (stepLog) fprintf(stepLog, "%d %llu %llu %llu %llu %llu %llu\n", stepNo, cyc - stepC0 - lastDraw, lastDraw, icount - stepI0 - lastDrawI, lastDrawI, nDM + nIM - stepD0 - lastDrawD, lastDrawD); } }
+    if (f.f == aStep) { on = false; if (stepLog) fprintf(stepLog, "%d %llu %llu %llu %llu %llu %llu %llu\n", stepNo, cyc - stepC0 - lastDraw, lastDraw, icount - stepI0 - lastDrawI, lastDrawI, nDM + nIM - stepD0 - lastDrawD, lastDrawD, stepC0); } }
 }
 static inline s32 toInt(float f, float r) { return f != f || r >= 2147483648.0f ? 0x7fffffff : r <= -2147483648.0f ? (s32)0x80000000 : (s32)r; }
 int main(int argc, char** argv) {

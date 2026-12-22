@@ -22,7 +22,7 @@ bool loadPack(const char* dir) {
   size_t size = 0; uint8_t* m = loadFile(std::string(dir) + "/meta", size); if (!m) return false;
   const uint8_t* p = m; auto I = [&] { int v; memcpy(&v, p, 4); p += 4; return v; }; auto F = [&] { float v; memcpy(&v, p, 4); p += 4; return v; };
   if (size < 8 || I() != 0x32504d48) { free(m); return false; }
-  sprites.resize(I()); for (auto& s : sprites) { s.w = I(); s.h = I(); s.ox = I(); s.oy = I(); s.f.resize(I()); s.prec = I(); s.l = I(); s.t = I(); s.r = I(); s.b = I(); for (auto& f : s.f) { f.x = I(); f.y = I(); f.w = I(); f.h = I(); f.pix = I(); f.mask = I(); f.bits = nullptr; } }
+  { int n = I(); sprites.reserve(n + 64); sprites.resize(n); } for (auto& s : sprites) { s.w = I(); s.h = I(); s.ox = I(); s.oy = I(); s.f.resize(I()); s.prec = I(); s.l = I(); s.t = I(); s.r = I(); s.b = I(); for (auto& f : s.f) { f.x = I(); f.y = I(); f.w = I(); f.h = I(); f.pix = I(); f.mask = I(); f.bits = nullptr; } }
   images.resize(I()); for (auto& b : images) { b.w = I(); b.h = I(); b.pix = I(); }
   fonts.resize(I()); for (auto& f : fonts) { f.img.w = I(); f.img.h = I(); f.img.pix = I(); f.g.resize(I()); I(); f.height = 0; memset(f.map, 0, sizeof f.map); for (auto& g : f.g) { g.ch = I(); g.x = I(); g.y = I(); g.w = I(); g.h = I(); g.shift = I(); g.offset = I(); f.height = std::max(f.height, g.h); if (g.ch >= 0 && g.ch < 256) f.map[g.ch] = &g; } }
   soundLen.resize(I()); for (auto& n : soundLen) n = I();
@@ -529,7 +529,9 @@ static void settlePending() {
   for (int n = 0; pend && pend != END && n < 20; n++) {
     int p = pend; pend = NONE;
     auto note = [&](const char* w) { if (rt_log) { char b[80]; snprintf(b, sizeof b, "%s %s", w, NAMES_room[(int)R.room]); rt_log(b); } }; note("leaving");
-    if (p == GOTO) enter(pendRoom), sweepSurfaces(), rt_free && rt_free() < 4 << 20 && gfxGiveBack(); else if (p == LOAD) {
+    static const int PAUSE = [] { int k = 0; while (k < N_room && strcmp(NAMES_room[k], "rmPause")) k++; return k; }();
+    if (p == GOTO) { const bool quick = pendRoom == PAUSE || ((int)R.room == PAUSE && stash.count(pendRoom)); enter(pendRoom); if (!quick) sweepSurfaces(), rt_free && rt_free() < 4 << 20 && gfxGiveBack(); }      // into the pause menu and back without the search for unused surfaces: 5 ms, and it held up the menu. The next real change of rooms does it
+    else if (p == LOAD) {
       load(*saves[pendFile]), sweepSurfaces(true); if (pendFile == key("restart.dat") && musSong != saves[pendFile]->song) { if (saves[pendFile]->song < 0) musStop(); else audio_play_sound(G.v_currentsong, 100, 1); }      // Restart from a home, a shop or a boss: its song went on in the chapter's first room
     }
     else { for (size_t k = 0; k < playing.size(); k++) if (playing[k].until == 0x7fffffff) { sndStop(playBase + (int)k); playing[k].until = 0; }      // the police siren went on in the menu
