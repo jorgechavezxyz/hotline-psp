@@ -105,4 +105,6 @@ To build it yourself, see [docs/BUILDING.md](docs/BUILDING.md). The whole story 
 
 Hotline Miami was made by Jonatan Söderström and Dennis Wedin (Dennaton Games) and published by Devolver Digital. This is an unofficial fan project, not connected to either of them. The game, its art and its music belong to their owners.
 
-This repository contains the full game, so it is private: please don't pass on the files or the builds. If you like what you see, [buy the game](https://store.steampowered.com/app/219150/Hotline_Miami/).
+### Permissions & Legal Notice
+
+The GameMaker version of this project was developed with informal permission from the original game's developer. This project builds exclusively upon that permitted version and is intended for non-commercial use only. No monetization, paid distribution, or commercial exploitation is involved. We respect the original developer's work and intellectual property, and this project is provided as a community-driven, non-commercial adaptation. If you like what you see, [buy the game](https://store.steampowered.com/app/219150/Hotline_Miami/).
