@@ -1,0 +1,7 @@
+step 0 rmEnableSteam, player 0 at 0 0, state 11e48cbb
+step 60 rmMenu, player 0 at 0 0, state dac3088a
+step 120 rmMenu, player 0 at 0 0, state da5937ba
+step 180 rmMenu, player 0 at 0 0, state cf61cd45
+step 240 rmMenu, player 0 at 0 0, state ee233a13
+step 300 rmMenu, player 0 at 0 0, state f291cbfb
+step 360 rmMenu, player 0 at 0 0, state 4b162431

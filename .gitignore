@@ -1,0 +1,12 @@
+# made by the builder and the tests
+/build/
+/data/pack/
+/data/psp/
+/data/music/
+/spike/build/
+/spike/data/
+/spike/results/
+/*.ppm
+__pycache__/
+.DS_Store
+._*

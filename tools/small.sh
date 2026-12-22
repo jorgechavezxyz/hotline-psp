@@ -1,0 +1,4 @@
+# sourced by run_ppsspp.sh and check_psp.sh: SMALL=1 uses an emulator folder of its own, set to PSP-1000 (24 MB for a program)
+if [ -n "$SMALL" ] && [ "${HOME##*/}" != ppsspp-psp1000 ]; then N1=$HOME/.config/ppsspp-psp1000; C=$N1/.config/ppsspp/PSP/SYSTEM; [ -f $C/ppsspp.ini ] || { mkdir -p $C; sed 's/^PSPModel = .*/PSPModel = 0/' $HOME/.config/ppsspp/PSP/SYSTEM/ppsspp.ini > $C/ppsspp.ini; }; export HOME=$N1; fi
+# EXACT=1: a folder of its own too, set to the renderer that computes every point the way the chip does (check_pictures.sh)
+if [ -n "$EXACT" ] && [ "${HOME##*/}" != ppsspp-exact ]; then N1=$HOME/.config/ppsspp-exact; C=$N1/.config/ppsspp/PSP/SYSTEM; [ -f $C/ppsspp.ini ] || { mkdir -p $C; sed 's/^SoftwareRenderer = .*/SoftwareRenderer = True/;s/^SoftwareRendererJit = .*/SoftwareRendererJit = False/' $HOME/.config/ppsspp/PSP/SYSTEM/ppsspp.ini > $C/ppsspp.ini; }; export HOME=$N1; fi

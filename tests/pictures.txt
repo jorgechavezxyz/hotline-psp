@@ -1,0 +1,55 @@
+# check_pictures.sh: what is drawn on the Mac and on the PSP and compared, every 60 steps. A line: ROOM steps limit [; commands at steps of this room, as in a script of tests/hm.cpp]
+# limit: percent of the pixels that may be off (by more than 24 of 255, and not found one pixel further either). A run (one emulator) ends at a line with ----
+# title, pages and texts
+rmMenu 240 5
+rmControls 180 7
+rmLevelSelect 180 5
+rmChapter 240 5
+rmMCChapter 180 5
+rmPart 240 3
+rmScore 240 5
+rmScoreDetails 360 5
+rmUnlock 240 5
+rmNewWeapon 240 5
+----
+# one or more floors of each chapter
+rmTrainstationEntrance 180 5
+rmApartment1Entrance 180 5
+rmApartment2Upstairs 180 5
+rmHouse1Upstairs 180 5
+rmHouse5Upstairs 180 5
+rmHouse2Downstairs 180 5
+rmHotelSuite 180 5
+rmBuildingFloor2 180 5
+rmPhoneHomUpstairs 180 5
+rmBossClubFloor2 180 5
+rmVideoStore1 180 5
+----
+# the disco lights
+rmHouse3Downstairs 300 5
+rmHouse3Basement 180 5
+rmSwatUpstairs 180 5
+rmHouse4Right 180 5
+rmOfficeFloor2 180 5
+rmHospitalTopFloor 240 5
+rmPoliceHQFloor2 180 5
+rmMansionMainHall 180 5
+rmMansionBalcony 240 5
+----
+rmBossClubFloor3 180 5
+rmArcadeUpstairs 180 5
+rmHighballer 180 5
+rmPhoneHomUpstairsBiker 180 5
+rmHideout 180 5
+rmSequence2 240 5
+rmDream1 240 5
+rmHospitalTransition 300 5
+rmTutorial 240 5
+----
+# the credits' names fade and their light trails are weaker on the PSP (16-bit layers): only big mistakes count
+rmBikeEnding 420 5
+rmCredits 300 4
+rmPoliceHQFloor3 240 5
+rmRewind 360 3
+# the letter puzzle, from the pause menu
+rmTrainstationDownstairs 420 5 ; 60 tap 27 ; 120 tap S ; 160 tap 13

@@ -1,0 +1,13 @@
+step 0 rmEnableSteam, player 0 at 0 0, state 11e48cbb
+step 60 rmMenu, player 0 at 0 0, state dac3088a
+step 120 rmMenu, player 0 at 0 0, state da5937ba
+step 180 rmLevelSelect, player 0 at 0 0, state 5da3d463
+step 240 rmLevelSelect, player 0 at 0 0, state 64f4c751
+step 300 rmLevelSelect, player 0 at 0 0, state 5910b74d
+step 360 rmLevelSelect, player 0 at 0 0, state b6c3da95
+step 420 rmLevelSelect, player 0 at 0 0, state d504f913
+step 480 rmLevelSelect, player 0 at 0 0, state 0fbb95be
+step 540 rmChapter, player 0 at 0 0, state e117c4b5
+step 600 rmChapter, player 0 at 0 0, state d07aa0ad
+step 660 rmChapter, player 0 at 0 0, state 670c700c
+step 720 rmChapter, player 0 at 0 0, state 145748f0

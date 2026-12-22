@@ -1,0 +1,15 @@
+step 0 rmEnableSteam, player 0 at 0 0, state 11e48cbb
+step 60 rmMenu, player 0 at 0 0, state dac3088a
+step 120 rmMenu, player 0 at 0 0, state da5937ba
+step 180 rmTutorial, player 1 at 280 188, state 9e4b15a7
+step 240 rmPart, player 0 at 0 0, state 41472bd8
+step 300 rmPart, player 0 at 0 0, state a2d67001
+step 360 rmPart, player 0 at 0 0, state f0bbcd0b
+step 420 rmPart, player 0 at 0 0, state af298d30
+step 480 rmPart, player 0 at 0 0, state a6d3064f
+step 540 rmPart, player 0 at 0 0, state 08c2c62e
+step 600 rmPart, player 0 at 0 0, state 6d572646
+step 660 rmDream1, player 1 at 272 208, state 2a2d2dca
+step 720 rmDream1, player 1 at 272 208, state 6fb0cfbc
+step 780 rmDream1, player 1 at 272 208, state bb6b7bde
+step 840 rmDream1, player 1 at 272 208, state 2ddd15d1

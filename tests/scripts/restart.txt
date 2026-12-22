@@ -1,0 +1,12 @@
+60 goto rmTrainstationEntrance
+120 tap 13
+200 mouse 720 200
+200 down W
+460 down D
+640 info
+700 up W
+700 up D
+700 tap R
+760 info
+760 shot r760
+900 info

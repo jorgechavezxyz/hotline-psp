@@ -1,0 +1,171 @@
+// PSP program: loads the packs, reads the buttons, keeps 60 steps a second, writes log.txt next to the EBOOT.
+// Started from a folder whose name contains BENCH it instead replays metro.hmr as fast as it can, checks every checksum and logs times.
+#ifdef __PSP__
+#include "psp.h"
+#include "replay.h"
+#include "sound.h"
+#include "controls.h"
+extern bool paintScreen;
+#include <algorithm>
+#include <new>
+#include <cmath>
+#include <malloc.h>
+#include <pspiofilemgr.h>
+#include <pspctrl.h>
+#include <pspdebug.h>
+#include <pspdisplay.h>
+#include <pspkernel.h>
+#include <psppower.h>
+#include <psprtc.h>
+#include <pspsuspend.h>
+extern "C" int sceKernelPowerLock(int), sceKernelPowerUnlock(int);      // in the library but in no header
+#include <stdarg.h>
+#include <unistd.h>
+PSP_MODULE_INFO("Hotline", 0, 1, 0); PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU); PSP_HEAP_SIZE_KB(-1); PSP_HEAP_THRESHOLD_SIZE_KB(4096);      // the size only says "all but the threshold". 4 MB stay for threads and Sony's music decoder
+ PSP_MAIN_THREAD_STACK_SIZE_KB(512);
+static std::string home; static volatile bool quit; static uint32_t now() { return sceKernelGetSystemTimeLow(); }
+// The log is written by a low-priority thread while the game waits: opening the file takes about 10 ms, which used to stop the game at every line
+static char logPath[256]; static char logText[2][32768]; static int logLen, logNow; static SceUID logLock = -1, logFile = -1;      // no std::string here: two threads must not share the memory allocator
+static void logFlush() {
+  sceKernelWaitSema(logFile, 1, nullptr); sceKernelWaitSema(logLock, 1, nullptr); const char* t = logText[logNow]; int n = logLen; if (n) { logNow ^= 1; logLen = 0; } sceKernelSignalSema(logLock, 1);
+  if (n) { SceUID d = -1; for (int k = 0; k < 15 && (d = sceIoOpen(logPath, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777)) < 0; k++) sceKernelDelayThread(200000); if (d >= 0) { sceIoWrite(d, t, n); sceIoClose(d); } } sceKernelSignalSema(logFile, 1);
+}
+// progress: written by the same thread into save.new, which then takes the place of save.dat, so there is always one good file
+static char savePath[256], saveNew[256], saveBuf[8192]; static volatile int saveLen; static SceUID saveLock = -1; static bool saving, half;
+static void saveWrite();
+static void saveFlush() { if (!saveLen) return; sceKernelPowerLock(0); saveWrite(); sceKernelPowerUnlock(0); }      // the PSP does not go to sleep between the first byte and the new name
+static void saveWrite() {
+  sceKernelWaitSema(saveLock, 1, nullptr); int n = saveLen; if (!n) { sceKernelSignalSema(saveLock, 1); return; } bool ok = false;      // the other thread may just have written it: an empty file must not replace a good one
+  if (half) { sceIoRemove(savePath); if (sceIoRename(saveNew, savePath) < 0) { sceKernelSignalSema(saveLock, 1); return; } half = false; }      // save.dat is gone or unreadable and save.new did not get its name yet: it is the only good file, so not to be written over
+  SceUID d = sceIoOpen(saveNew, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); if (d >= 0) { ok = sceIoWrite(d, saveBuf, n) == n; ok = sceIoClose(d) >= 0 && ok; }
+  if (ok) { bool gone = sceIoRemove(savePath) >= 0; ok = sceIoRename(saveNew, savePath) >= 0; half = gone && !ok; } if (ok) { char dev[8]; const char* c = strchr(savePath, ':'); int n = c ? c - savePath + 1 : 0; if (n > 0 && n < 8) { memcpy(dev, savePath, n); dev[n] = 0; sceIoSync(dev, 0); } saveLen = 0; } sceKernelSignalSema(saveLock, 1);          // not written (just back from sleep, card out): tried again
+}
+static bool saveRead(const char* p) {                                               // a file that is there but cannot be read just now (card error) is tried again for two seconds: otherwise the game would start with nothing and write over good progress
+  static char b[8192]; for (int k = 0; k < 10; k++) { if (k) sceKernelDelayThread(200000); SceUID d = sceIoOpen(p, PSP_O_RDONLY, 0777); if (d < 0) { if (access(p, F_OK) < 0) return false; continue; } int n = sceIoRead(d, b, sizeof b); sceIoClose(d); if (n >= 0) return n > 0 && saveRestore(std::string(b, n)); }
+  return false;
+}
+static void saveCheck(bool wait = false) {                                           // after each step: hand over what the game wrote
+  static int ver; static std::string last; if (!saving || filesVer == ver) return; if (wait) sceKernelWaitSema(saveLock, 1, nullptr); else if (sceKernelPollSema(saveLock, 1) < 0) return;      // still writing the last one: next step
+  ver = filesVer; std::string t = saveText(); if (t == last || t.size() > sizeof saveBuf) { if (t != last) pspLog("progress is too big to save: %d\n", (int)t.size()); sceKernelSignalSema(saveLock, 1); return; } last = t; memcpy(saveBuf, t.data(), t.size()); saveLen = (int)t.size(); sceKernelSignalSema(saveLock, 1);
+}
+static SceUID hurry = -1; static int logThread(SceSize, void*) { for (;;) { SceUInt t = 200000; sceKernelWaitSema(hurry, 1, &t); saveFlush(); logFlush(); } }      // hurry: the PSP is about to sleep
+static void logStart() { snprintf(logPath, sizeof logPath, "%s/log.txt", home.c_str()); snprintf(savePath, sizeof savePath, "%s/save.dat", home.c_str()); snprintf(saveNew, sizeof saveNew, "%s/save.new", home.c_str()); saveLock = sceKernelCreateSema("save", 0, 1, 1, nullptr); logFile = sceKernelCreateSema("logfile", 0, 1, 1, nullptr); logLock = sceKernelCreateSema("log", 0, 1, 1, nullptr); hurry = sceKernelCreateSema("hurry", 0, 0, 1, nullptr); SceUID t = sceKernelCreateThread("log", logThread, 0x60, 0x4000, PSP_THREAD_ATTR_USER, nullptr); if (t >= 0) sceKernelStartThread(t, 0, nullptr); }
+void pspLog(const char* f, ...) { char b[400]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); int n = strlen(b); for (;;) { sceKernelWaitSema(logLock, 1, nullptr); if (logLen + n <= (int)sizeof logText[0]) break; sceKernelSignalSema(logLock, 1); logFlush(); } memcpy(logText[logNow] + logLen, b, n); logLen += n; sceKernelSignalSema(logLock, 1); }
+static int onExit(int, int, void*) { quit = true; return 0; }
+// Going to sleep and waking. "Resume complete" may come only with the next event, minutes later, so the first event of waking counts, and the later one must not count again. Should all of them get lost, the clock on the wall tells: it goes on while the PSP sleeps
+static volatile bool woke, tired; static int onPower(int, int info, void*) {
+  if (info & (PSP_POWER_CB_RESUMING | PSP_POWER_CB_RESUME_COMPLETE) || !(info & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY))) { if (tired) tired = false, woke = true; } else if (!tired) { tired = true; sceKernelSignalSema(hurry, 1); } return 0; }
+static bool slept() { static int64_t was; static bool set; u64 t; if (sceRtcGetCurrentTick(&t) < 0) return false; int64_t d = (int64_t)t - (int64_t)sceKernelGetSystemTimeWide(); bool s = set && d - was > 2000000; was = d; set = true; return s; }
+      // every event between the wish to sleep and waking carries SUSPENDING, so this is a state: HOLD or the charger in that time must not count as another wish
+static int callbacks(SceSize, void*) { scePowerRegisterCallback(0, sceKernelCreateCallback("power", (SceKernelCallbackFunction)onPower, nullptr)); sceKernelRegisterExitCallback(sceKernelCreateCallback("exit", onExit, nullptr)); sceKernelSleepThreadCB(); return 0; }
+static float usedMB() { return mallinfo().uordblks / 1048576.0f; }
+static int heapKB, leastKB = 1 << 20; static int largestKB() { int lo = 0, hi = 65536; while (hi - lo > 64) { int k = (lo + hi) / 2; void* volatile q = malloc(k * 1024); (q ? lo : hi) = k; free(q); } return lo; }      // volatile: the compiler may otherwise leave both calls out and take them for a success
+static int freeBytes() { return heapKB * 1024 - (int)mallinfo().uordblks; } static void memoryReport() { leastKB = std::min(leastKB, freeBytes() / 1024); pspLog("  art        %d sheets unpacked (%d KB), worst step %.1f ms, %d ahead of time, no room %d; draw list up to %d KB, %d quads; free memory %d KB, least %d KB\n", gs.art, gs.artKB, gs.artWorst / 1000.0, gs.artAhead, gs.artMiss, gs.listMost / 1024, gs.quadMost, freeBytes() / 1024, leastKB); gs.artWorst = 0; }
+// The system wants to sleep: give it back the memory borrowed for pictures (PSP-1000), and wait here until the PSP is awake again
+static int testDeep; static void deepSleep() {      // test, one step after the wish to sleep: what a real sleep does to us, and worse: files closed, video memory wiped (the system keeps it), clock down, and no "resume complete"
+  if (testDeep == 1) { testDeep = 2; onPower(0, (int)PSP_POWER_CB_POWER_SWITCH | PSP_POWER_CB_SUSPENDING | 50, nullptr); return; } if (testDeep != 2) return; testDeep = 0; pspSoundBreak(); gfxWipe(); scePowerSetClockFrequency(222, 222, 111); onPower(0, PSP_POWER_CB_HOLD_SWITCH | PSP_POWER_CB_SUSPENDING | 50, nullptr); onPower(0, PSP_POWER_CB_RESUMING | PSP_POWER_CB_SUSPENDING | 50, nullptr); pspLog("test: slept\n");
+}
+static bool testSleep; static void napTime() { if (!tired || artInList || !artBorrowed) return; artSleep(); pspLog("the borrowed memory is back with the system\n"); if (testSleep) woke = true, tired = false; slept(); for (int k = 0; tired && !quit; k++) { sceKernelDelayThread(10000); if (slept() || k > 3000) tired = false, woke = true; } if (!quit) artWake(); }      // no time limit: once asked, the system waits for its memory for as long as it takes
+static void spareTime(uint32_t used) { static int n; if (used < 8000 && ++n % 30 == 0) leastKB = std::min(leastKB, freeBytes() / 1024); if (!quit && paintScreen && (gfxDirect ? used + gs.ge : used) < 8000) artIdle(3000, (int)R.room); }      // used: what the last step and its picture cost
+// ---- buttons
+// tests: pad.txt next to the EBOOT replaces the real buttons; lines "from-step to-step buttons(hex) stick-x stick-y", then "0 0 0 0 0"; log and pictures every 60 steps
+struct Pad { int a, b; unsigned k; int x, y; }; static std::vector<Pad> pad; static int padEnd;
+static void readPad() { FILE* f = fopen((home + "/pad.txt").c_str(), "r"); if (!f) return; Pad p; while (fscanf(f, "%d %d %x %d %d", &p.a, &p.b, &p.k, &p.x, &p.y) == 5) { pad.push_back(p); padEnd = std::max(padEnd, p.b); } fclose(f); }
+static void padActs() { static std::vector<std::pair<int, int>> v; static bool read; if (!read) { read = true; if (FILE* f = fopen((home + "/acts.txt").c_str(), "r")) { int a, b; while (fscanf(f, "%d %d", &a, &b) == 2) v.push_back({a, b}); fclose(f); } } for (auto& q : v) if (q.first == frameNo) { if (q.second == -99) tired = testSleep = true; else if (q.second == -98) testDeep = 1; else if (q.second == -97) onPower(0, PSP_POWER_CB_RESUME_COMPLETE | 50, nullptr); else replayAct(q.second); } }      // tests: "step action", actions as in replay.h
+static uint32_t drawTime() { return tDraw > gs.wait ? tDraw - gs.wait : 0; }      // nothing is drawn in a step that leaves the room
+// the layout chosen on the Controls page and kept with the progress; the first time MODERN with aim assist. controls.txt next to the EBOOT: a "layout modern|classic|dpad" to start with, and single settings that always count ("assist 15": see controls.h)
+static void schemeRead(bool start) {
+  if (start && !layoutSaved()) padLayout = MODERN, padAssist = 1; FILE* f = fopen((home + "/controls.txt").c_str(), "r"); std::vector<std::pair<std::string, int>> own; if (f) { char l[200], k[32], v[32]; while (fgets(l, sizeof l, f)) if (!schemeSplit(l, k, v)) continue; else if (strcmp(k, "layout")) { if (v[0] == '-' || (v[0] >= '0' && v[0] <= '9')) own.push_back({k, atoi(v)}); else pspLog("controls.txt: %s needs a number\n", k); } else if (int c = v[0]; start && strchr("mcd", c)) padLayout = c == 'm' ? MODERN : c == 'd' ? DPAD : CLASSIC, padAssist = c != 'c'; fclose(f); }
+  scheme = schemeOf(padLayout, padAssist); for (auto& q : own) if (!schemeLine(q.first.c_str(), q.second)) pspLog("controls.txt: no setting called %s\n", q.first.c_str()); pspLog("layout %d, assist %d\n", padLayout, padAssist);
+}
+static void controls(Input& in) {
+  SceCtrlData p; sceCtrlPeekBufferPositive(&p, 1); if (padEnd) { p.Buttons = 0; p.Lx = p.Ly = 128; for (auto& q : pad) if (frameNo >= q.a && frameNo < q.b) { p.Buttons |= q.k; p.Lx = q.x; p.Ly = q.y; } }
+  float sx = p.Lx - 128.0f, sy = p.Ly - 128.0f; static int idle; if (sx * sx + sy * sy > 45 * 45 || p.Buttons & 0xffff) { if (idle-- <= 0) scePowerTick(PSP_POWER_TICK_ALL), idle = 60; }                              // the stick alone does not keep the screen lit
+  static int was = -1; if (int now = padLayout * 2 + padAssist; was != now || was < 0) { schemeRead(was < 0); was = padLayout * 2 + padAssist; }
+  padToInput(p.Buttons & 0xffff, p.Lx, p.Ly, in);
+}
+// ---- keeping time: one step per screen refresh. When a step runs late the next picture is left out, so the game never slows down
+// until even that is not enough (never two pictures in a row)
+struct Pace {
+  int due = 0, row = 0, tryAt = 2, clean = 0; bool painted = true;                    // due: the refresh this step belongs to
+  bool paint() {
+    int v = sceDisplayGetVcount(); if (!due || v - due > 4) due = v; bool late = v - due >= 1;
+    if (!painted || !late) { if (painted) row = 0; painted = true; if (++clean > 20) tryAt = 2; return true; }
+    clean = 0; if (++row <= tryAt) return painted = false;
+    due = v; row = 0; tryAt = std::min(tryAt * 4, 256); return true;                 // a skipped plus a painted step can keep each other late although painting fits: drop the one refresh we are behind and see
+  }
+  void done() { due++; if (!painted) while ((int)sceDisplayGetVcount() < due) sceDisplayWaitVblankStart(); }                             // ahead of time: wait
+};
+// ---- which events cost what (own time only, without what they start)
+static uint32_t (*profT)[16], (*profN)[16], (*stepT)[16];      // only made for a test
+ static std::vector<int> touched; /* this step only, for the slow-step log */ struct Pr { int o, t; uint32_t start, inner; }; static Pr prS[64]; static int prD;
+static void profile(int o, int t, bool enter) { if (!profT) profT = (uint32_t(*)[16])calloc(3 * 1024, 64), profN = profT + 1024, stepT = profN + 1024; uint32_t n = now(); if (enter) { if (prD < 64) prS[prD] = {o, t & 15, n, 0}; prD++; } else { prD--; if (prD < 64) { Pr& p = prS[prD]; uint32_t all = n - p.start; profT[p.o][p.t] += all - p.inner; profN[p.o][p.t]++; if (!stepT[p.o][p.t]) touched.push_back(p.o * 16 + p.t); stepT[p.o][p.t] += all - p.inner; if (prD > 0) prS[prD - 1].inner += all; } } }
+struct Stat { std::vector<uint32_t> v; void add(uint32_t t) { v.push_back(t); } void print(const char* n) { if (v.empty()) return; double s = 0; int over = 0; for (auto t : v) { s += t; over += t > 16667; } std::sort(v.begin(), v.end()); pspLog("  %-10s avg %6.2f  median %6.2f  99%% %6.2f  worst %6.2f ms, over 16.7: %d of %d\n", n, s / v.size() / 1000, v[v.size() / 2] / 1000.0, v[v.size() * 99 / 100] / 1000.0, v.back() / 1000.0, over, (int)v.size()); v.clear(); } };
+static void events(int profiled) {
+  if (!profiled) return; struct Row { uint32_t t, n; int o, e; }; std::vector<Row> v; for (int o = 0; o < 1024; o++) for (int e = 0; e < 16; e++) if (profN[o][e]) v.push_back({profT[o][e], profN[o][e], o, e}); std::sort(v.begin(), v.end(), [](const Row& a, const Row& b) { return a.t > b.t; });
+  static const char* EV[16] = {"create", "destroy", "alarm", "step", "collision", "key", "mouse", "other", "draw", "press", "release"}; pspLog("most expensive events, ms per step over %d steps:\n", profiled); for (size_t i = 0; i < v.size() && i < 40; i++) pspLog("  %6.3f  %5.1f calls  %s %s\n", v[i].t / 1000.0 / profiled, (double)v[i].n / profiled, OBJECTS[v[i].o].name, EV[v[i].e] ? EV[v[i].e] : "?");
+}
+static void slowStep(int n, uint32_t logic) {     // a "slowlog" file in the bench folder: steps whose logic took over 12 ms, with what cost most in them
+  if (logic > 12000) { std::sort(touched.begin(), touched.end(), [](int a, int b) { return stepT[a / 16][a % 16] > stepT[b / 16][b % 16]; }); extern int touchN, touchLen; extern uint32_t touchT; pspLog("slow step %d in %s: %.2f ms (collision questions %d, %.2f ms, on sight lines looked at %d);", n, NAMES_room[(int)R.room], logic / 1000.0, touchN, touchT / 1000.0, touchLen); for (size_t i = 0; i < touched.size() && i < 5; i++) pspLog(" %s/%d %.2f", OBJECTS[touched[i] / 16].name, touched[i] % 16, stepT[touched[i] / 16][touched[i] % 16] / 1000.0); pspLog("\n"); }
+  for (int k : touched) stepT[k / 16][k % 16] = 0; touched.clear(); extern int touchN, touchLen; extern uint32_t touchT; touchN = touchLen = 0; touchT = 0;
+}
+static void bench() {
+  Replay r; if (!r.open((home + "/metro.hmr").c_str())) { pspLog("metro.hmr is missing\n"); return; }
+  // the file "pictures" may hold a number: a picture every that many steps
+  int every = 300; bool pictures = false; if (FILE* f = fopen((home + "/pictures").c_str(), "r")) { pictures = true; if (fscanf(f, "%d", &every) != 1 || every < 1) every = 300; fclose(f); } Input in; uint32_t want; Pace pace; int bad = 0, checks = 0, firstBad = 0, room = -1, inst = 0, q = 0, n = 0, bt = 0, st = 0, profiled = 0; Stat logic, draw, drawNo, wait, ge, all; int skipped = 0, tq = 0; uint32_t begin = now();
+  auto report = [&] { if (!n) return; pspLog("[%s] to step %d: objects up to %d, quads %d + %d floor, pictures skipped %d, batches %d, blood stamps %d, blood tiles %d, memory %.1f MB, dropped %d\n", NAMES_room[room], r.n, inst, q / n, tq / n, skipped, bt / n, st, gs.tileMem, usedMB(), gs.dropped); logic.print("logic"); draw.print("draw list"); drawNo.print("skipped"); wait.print("GE wait"); ge.print("GE"); all.print("CPU total"); memoryReport(); pspSoundReport(); inst = q = n = bt = st = tq = skipped = 0; };
+  while (!quit && r.next(in)) {
+    if (pictures && r.n % every == 0) { char b[32]; snprintf(b, 32, "/r%05d.ppm", r.n); gfxShotName = home + b; }
+    static bool slowlog = access((home + "/slowlog").c_str(), F_OK) == 0; extern bool rt_countTouch; rt_countTouch = slowlog; bool pr = !slowlog && r.n % 200 >= 180; rt_profile = pr || slowlog ? profile : nullptr; prD = 0; profiled += pr; paintScreen = (pictures && r.n % every == 0) || pace.paint(); uint32_t t0 = now(); if (!gameStep(in)) break; uint32_t t = now() - t0; rt_profile = nullptr; if (slowlog) slowStep(r.n, tLogic); spareTime(tLogic + drawTime()); napTime(); pace.done(); bool drawn = paintScreen; skipped += !drawn;
+    if ((int)R.room != room) { if (room >= 0) report(); if (room >= 0) pspLog("enter %s took %.0f ms\n", NAMES_room[(int)R.room], t / 1000.0); room = (int)R.room; }
+    else if (!pr && !(pictures && r.n % every < 2)) { logic.add(tLogic); (drawn ? draw : drawNo).add(drawTime()); if (drawn) { wait.add(gs.wait); ge.add(gs.ge); } all.add(tLogic + drawTime()); n++; q += gs.quads; tq += gs.tileQuads; bt += gs.batches; st += gs.stamps; inst = std::max(inst, (int)rt_all().size()); }
+    if (pspSoundRecorded() && r.n == 100) pspSoundWoke();             // sound test: the music has to go on as after sleep
+    if (r.n % 600 == 0) pspLog("step %d after %.1f s\n", r.n, (now() - begin) / 1e6);
+    if (r.check(want)) { checks++; if (want != stateHash() && !bad++) firstBad = r.n; }
+  }
+  report(); pspLog("%d steps in %.1f s; %d of %d checksums differ%s", r.n, (now() - begin) / 1e6, bad, checks, bad ? "" : ": same as the Mac\n"); if (bad) pspLog(", first at step %d\n", firstBad);
+  events(profiled); pspLog("FINISHED\n");
+}
+// chain.txt next to the speed test: recordings played one after the other in one run (check_long.sh)
+void testReset();
+static bool chain() {
+  FILE* f = fopen((home + "/chain.txt").c_str(), "r"); if (!f) return false; std::vector<std::string> v; char b[100]; while (fscanf(f, "%99s", b) == 1) v.push_back(b); fclose(f); int all = 0, piece = 1 << 20; double played = 0;
+  for (auto& n : v) {
+    if (quit) break; testReset(); Replay r; if (!r.open((home + "/" + n).c_str())) { pspLog("no %s\n", n.c_str()); continue; } Input in; uint32_t want; int bad = 0, checks = 0, room = -1; leastKB = 1 << 20; piece = 1 << 20;
+    while (!quit && r.next(in)) { paintScreen = r.n & 1; if (!gameStep(in)) break; spareTime(tLogic + drawTime()); napTime(); if (r.check(want)) { checks++; bad += want != stateHash(); } if ((int)R.room != room) room = (int)R.room, piece = std::min(piece, largestKB()); }
+    all += bad; played += r.n / 3600.0; pspLog("played %s: %.0f minutes so far, %d of %d checksums differ, least free %d KB, smallest largest piece %d KB, no room %d, dropped %d\n", n.c_str(), played, bad, checks, leastKB, piece, gs.artMiss, gs.dropped); logFlush();
+  } pspLog("%.0f minutes in one run, %d checksums differ\nFINISHED\n", played, all); return true;
+}
+static void noMemory() {      // new found no memory: give back what is only kept for speed and try again; if that does not help, say so instead of vanishing
+  static int before = -1; int f = freeBytes(); int t = gfxGiveBack(); if (freeBytes() > f + 1024 && ++before < 1000) { pspLog("memory is short in %s: %d KB free, now %d KB (%d tiles)\n", NAMES_room[(int)R.room], f / 1024, freeBytes() / 1024, t); return; }
+  pspLog("OUT OF MEMORY at step %d in %s: %d KB free\n", frameNo, NAMES_room[(int)R.room], f / 1024); saveFlush(); logFlush(); sceDisplaySetFrameBuf((void*)0x44000000, 512, PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_IMMEDIATE); pspDebugScreenInit(); pspDebugScreenPrintf("\n  The game ran out of memory.\n  Your progress up to this chapter is saved.\n  Please start it again.\n"); sceKernelDelayThread(8000000); sceKernelExitGame(); sceKernelSleepThread();
+}
+int main(int argc, char** argv) {
+  uint32_t fpu0, fpu1; asm volatile("cfc1 %0, $31" : "=r"(fpu0)); asm volatile("ctc1 %0, $31\n nop" : : "r"(fpu0 & ~0x3ffffcu)); asm volatile("cfc1 %0, $31" : "=r"(fpu1));     // no stops on invalid numbers or division by zero; rounding and the other settings stay
+  home = argc ? argv[0] : "ms0:/PSP/GAME/HOTLINE/EBOOT.PBP"; home = home.substr(0, home.rfind('/')); bool test = home.find("BENCH") != std::string::npos; std::string data = home + "/data"; if (test || access(data.c_str(), F_OK) < 0) data = home.substr(0, home.rfind('/')) + "/HOTLINE/data";      // no ".." in it: the music opens its files without the C library, which would take that out. HMPACKED: the same program packed (tools/pack_prx.py), with the data of HOTLINE
+ 
+  if (access((home + "/fast").c_str(), F_OK) == 0) sceIoDevctl("kemulator:", 0x30, (void*)1, 0, nullptr, 0);      // tests: PPSSPP stops waiting for the real clock
+  scePowerSetClockFrequency(333, 333, 166); SceUID th = sceKernelCreateThread("cb", callbacks, 0x11, 0x1000, PSP_THREAD_ATTR_USER, nullptr); if (th >= 0) sceKernelStartThread(th, 0, nullptr);
+  sceIoRemove((home + "/log.txt").c_str()); logStart(); rt_log = [](const char* w) { pspLog("[warn] step %d: %s\n", frameNo, w); }; rt_clock = now; pspLog("number checks %08x -> %08x (stops off when bits f80 are 0)\n", (unsigned)fpu0, (unsigned)fpu1); pspLog("firmware %08x\n", (unsigned)sceKernelDevkitVersion()); pspDebugScreenInit(); pspDebugScreenPrintf("\n  Loading%s...\n", test ? " the speed test (about 2 minutes, no input needed)" : ""); pspLog("free memory %d KB, largest block %d KB, CPU %d MHz\n", (int)sceKernelTotalFreeMemSize() / 1024, (int)sceKernelMaxFreeMemSize() / 1024, scePowerGetCpuClockFrequencyInt());
+  heapKB = usedMB() * 1024 + largestKB(); smallMemory = heapKB < 30 << 10; rt_free = freeBytes; pspLog("memory for the game: %d KB%s\n", heapKB, smallMemory ? " (PSP-1000 way)" : "");
+  std::set_new_handler(noMemory); uint32_t t = now(); if (!loadPack(data.c_str())) { pspLog("cannot load %s\n", data.c_str()); logFlush(); pspDebugScreenPrintf("\n  Cannot load the data folder:\n  %s\n\n  A file is missing, cut short or from another version.\n  Copy EBOOT.PBP and the data folder again, together.\n", data.c_str()); sceKernelDelayThread(8000000); sceKernelExitGame(); }
+  pspLog("loaded in %.1f s, memory %.1f MB\n", (now() - t) / 1e6, usedMB()); sceCtrlSetSamplingCycle(0); sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG); gfxDirect = access((home + "/direct").c_str(), F_OK) == 0; gfxInit(); readPad(); saving = !test && (!padEnd || access((home + "/saving").c_str(), F_OK) == 0); if (saving) { bool ok = saveRead(savePath), spare = !ok && saveRead(saveNew); if (!ok && access(savePath, F_OK) == 0) { std::string bad = home + "/save.bad"; sceIoRemove(bad.c_str()); sceIoRename(savePath, bad.c_str()); pspLog("save.dat was unreadable: kept as save.bad\n"); } if (spare) { ok = true; if (sceIoRename(saveNew, savePath) < 0) half = true; pspLog("progress taken from save.new\n"); }      // switched off between the two: the only good file must not be written over
+    pspLog("save file: %s\n", ok ? "loaded" : "none"); } bool record = access((home + "/record").c_str(), F_OK) == 0; const int RMAX = 44100 * 70; short* tape = record ? (short*)malloc(RMAX * 4) : nullptr; if (access((home + "/nosound").c_str(), F_OK) != 0) pspSoundStart(data, tape, tape ? RMAX : 0); else pspLog("sound off (nosound file)\n");   // tests: timing without the sound threads      // tests: a file called "record" keeps the first 50 seconds of sound in sound.raw
+  if (access((home + "/songtest").c_str(), F_OK) == 0) { pspSoundTest(); quit = true; }
+  if ((test || padEnd) && access((home + "/unlock").c_str(), F_OK) == 0) unlockAll(padEnd > 0 || access((home + "/letters").c_str(), F_OK) == 0);       // speed test of a chapter: recorded with hm --unlock
+  files["steamoff"] = ""; files["skip"] = ""; gameStart(); { pspLog("started, memory %.1f MB, %.1f MB left for the game, %d KB for the system\n", usedMB(), largestKB() / 1024.0, (int)sceKernelTotalFreeMemSize() / 1024); }
+  if (test) { if (!chain()) bench(); } else {
+    Input in; Stat all, ge, logic, draw; int profiled = 0, skipped = 0; Pace pace; int room = -1; float peak = 0; uint32_t stepT0 = 0; auto report = [&] { peak = std::max(peak, usedMB()); if (room >= 0 && !all.v.empty()) { pspLog("[%s] pictures skipped %d, objects %d, memory %.1f MB, dropped %d\n", NAMES_room[room], skipped, (int)rt_all().size(), usedMB(), gs.dropped); skipped = 0; if (gfxDirect) pspLog("  direct     %d pictures shown early, %d times back to normal\n", gs.early, gs.back), gs.early = gs.back = 0; logic.print("logic"); draw.print("draw list"); all.print("CPU total"); ge.print("GE"); memoryReport(); pspSoundReport(); } };
+    if (padEnd && !gfxDirect) gfxVsync = false;
+    while (!quit) {
+      if (padEnd) { if (frameNo >= padEnd) { events(profiled); pspLog("FINISHED\n"); break; } if (frameNo % 60 == 0) { char b[32]; snprintf(b, 32, "/r%05d.ppm", frameNo); gfxShotName = home + b; Instance* me = any(obj("objPlayer")); pspLog("step %d %s, player %d at %.0f %.0f, state %08x\n", frameNo, NAMES_room[(int)R.room], me != nullptr, me ? me->x : 0, me ? me->y : 0, (unsigned)stateHash()); } }
+      rt_profile = padEnd ? profile : nullptr; prD = 0; profiled += padEnd > 0;
+      if (padEnd) padActs(); controls(in); paintScreen = !gfxShotName.empty() || padEnd || tired || pace.paint(); stepT0 = now(); bool ok = gameStep(in); stepT0 = now() - stepT0; napTime(); spareTime(tLogic + drawTime()); pace.done(); skipped += !paintScreen; saveCheck(); if (padEnd) deepSleep(); if (slept()) tired = false, woke = true; if (frameNo % 60 == 0 && !tired && scePowerGetCpuClockFrequencyInt() < 330) scePowerSetClockFrequency(333, 333, 166); if (woke) { woke = false; scePowerSetClockFrequency(333, 333, 166); pspSoundWoke(); gfxWoke(); pauseSoon = testSleep ? 0 : 3; testSleep = false; pspLog("back from sleep at step %d in %s\n", frameNo, NAMES_room[(int)R.room]); } if (!ok) break; if ((int)R.room != room) { report(); room = (int)R.room; pspLog("enter %s took %d ms, battery %d%%\n", NAMES_room[room], (int)stepT0 / 1000, scePowerGetBatteryLifePercent()); } else { logic.add(tLogic); draw.add(drawTime()); all.add(tLogic + drawTime()); if (paintScreen) ge.add(gs.ge); if (all.v.size() >= 3600) report(); } }
+    report(); pspLog("stack left %d\n", sceKernelGetThreadStackFreeSize(0)); pspLog("left the game normally\n");
+  }
+  pspSoundReport(); if (tape) { FILE* f = fopen((home + "/sound.raw").c_str(), "wb"); if (f) { fwrite(tape, 4, pspSoundRecorded(), f); fclose(f); } pspLog("RECORDED\n"); }
+  saveCheck(true); for (int k = 0; k < 25 && saveLen; k++) { saveFlush(); if (saveLen) sceKernelDelayThread(200000); }
+  if (saveLen) { pspLog("progress could not be saved\n"); sceDisplaySetFrameBuf((void*)0x44000000, 512, PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_IMMEDIATE); pspDebugScreenInit(); pspDebugScreenPrintf("\n  Your progress could not be saved.\n  The Memory Stick is full, locked or was taken out.\n"); sceKernelDelayThread(5000000); }
+  logFlush(); pspSoundEnd(); pspLog("sound closed\n"); logFlush(); gfxEnd(); sceKernelExitGame(); return 0;
+}
+#endif

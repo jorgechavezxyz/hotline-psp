@@ -1,0 +1,16 @@
+Hotline Miami for the PSP
+
+Needs a PSP with custom firmware and about 115 MB on the memory card.
+
+1. Connect the memory card or the PSP to the computer.
+2. Copy the PSP folder from this zip onto the card and let it merge with the one that is there.
+   Your progress (save.dat) stays, because the zip does not contain one.
+3. Eject the card, then start Hotline Miami under Game > Memory Stick.
+
+Always copy EBOOT.PBP and the data folder together: they belong to the same version.
+
+Controls: MODERN, CLASSIC and D-PAD, on the Controls page of the title screen.
+After sleep the game comes back paused if you were in a level.
+Progress is saved after each chapter. Switching the PSP off in the middle of a chapter loses that chapter; sleep does not.
+
+If something goes wrong, log.txt next to EBOOT.PBP says what happened. Every start writes it anew.

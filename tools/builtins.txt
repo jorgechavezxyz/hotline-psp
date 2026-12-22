@@ -1,0 +1,25 @@
+# return name args.  F number, S text, A anything (shown as text), * any count of numbers. @ = needs the calling instance
+F abs F|F ceil F|F floor F|F frac F|F round F|F sign F|F sin F|F sqr F|F sqrt F|F clamp FFF|F random F|F lengthdir_x FF|F lengthdir_y FF|F point_direction FFFF|F point_distance FFFF
+F make_color_hsv FFF|F merge_color FFF|F real A|S string A|S chr F|F ord S|S string_copy SFF|F string_count SS|S string_digits S|F string_height A|F string_width A|F string_length S|S string_lower S|S string_upper S|S string_replace SSS
+F audio_create_stream S|F audio_destroy_stream F|F audio_is_playing F|F audio_play_sound FFF|F audio_sound_gain FFF|F audio_stop_sound F|F sound_exists F|S sound_get_name F|F sound_play F
+F collision_line @FFFFFFF|F place_free @FF|F place_meeting @FFF|F move_bounce_all @F|F move_bounce_solid @F|F move_contact_all @FF|F move_contact_solid @FF|F move_outside_solid @FF|F motion_add @FF
+F d3d_set_fog FFFF|F d3d_set_projection_ortho FFFFF|F display_get_height -|F display_get_width -|F display_mouse_get_x -|F display_mouse_get_y -|F display_set_gui_size FF|F window_handle -
+F draw_circle FFFF|F draw_circle_color FFFFFF|F draw_clear F|F draw_clear_alpha FF|F draw_line_color FFFFFF|F draw_line_width FFFFF|F draw_line_width_color FFFFFFF|F draw_primitive_begin_texture FF|F draw_primitive_end -
+F draw_rectangle FFFFF|F draw_rectangle_color FFFFFFFFF|F draw_self @-|F draw_set_alpha F|F draw_set_blend_mode F|F draw_set_color F|F draw_set_colour F|F draw_set_font F|F draw_set_halign F|F draw_set_valign F
+F draw_sprite @FFFF|F draw_sprite_ext @FFFFFFFFF|F draw_sprite_general @FFFFFFFFFFFFFFFF|F draw_sprite_tiled @FFFF|F draw_sprite_tiled_ext @FFFFFFFF|F draw_surface FFF|F draw_surface_ext FFFFFFFF|F draw_surface_part_ext FFFFFFFFFFF|F draw_surface_stretched FFFFF
+F draw_text FFA|F draw_text_color FFAFFFFF|F draw_text_colour FFAFFFFF|F draw_text_transformed FFAFFF|F draw_triangle_color FFFFFFFFFF|F draw_vertex_texture FFFF
+F ds_list_add FV|F ds_list_clear F|F ds_list_create -|F ds_list_delete FF|F ds_list_destroy F|V ds_list_find_value FF|F ds_list_shuffle F|F ds_list_size F|F ds_list_sort FF
+F event_perform @FF|F external_call *|F external_free F|F file_delete S|F file_exists S|F file_text_close F|F file_text_eof F|F file_text_open_read S|F file_text_open_write S|F file_text_read_real F|S file_text_read_string F|F file_text_readln F|F file_text_write_string FA|F file_text_writeln F
+F game_end -|F game_load S|F game_restart -|F game_save S|F instance_activate_all -|F instance_create FFF|F instance_deactivate_all @F|F instance_deactivate_object @F|F instance_destroy @-|F instance_exists F|F instance_find FF|F instance_nearest @FFF|F instance_number F
+F keyboard_check F|F keyboard_check_direct F|F keyboard_check_pressed F|F mouse_check_button F|F mouse_check_button_pressed F|F mouse_clear F
+F mp_grid_add_instances FFF|F mp_grid_create FFFFFF|F mp_grid_draw F|F mp_grid_path FFFFFFF|F object_get_parent F|F path_add -|F path_end @-|F path_exists F|F path_get_length F|F path_set_closed FF|F path_set_kind FF|F path_set_precision FF|F path_start @FFFF
+F room_exists F|S room_get_name F|F room_goto F|F room_goto_next -|F room_next F|F room_previous F|F room_restart -|F room_set_persistent FF|F room_set_view FFFFFFFFFFFFFFFF|F screen_save S|F show_message A
+F sprite_add SFFFFF|F sprite_create_from_surface FFFFFFFFF|F sprite_delete F|F sprite_exists F|F sprite_get_height F|S sprite_get_name F|F sprite_get_number F|F sprite_get_width F|F sprite_save FFS
+F surface_create FF|F surface_exists F|F surface_free F|F surface_get_height F|F surface_get_texture F|F surface_get_width F|F surface_reset_target -|F surface_save FS|F surface_set_target F|F texture_set_interpolation F
+F tile_delete F|F tile_exists F|F tile_layer_find FFF|F tile_layer_hide F|F tile_layer_show F
+# ours: a line of collision checks that changes nothing in between (scrLook) asks the map once
+F sweep_begin @FFFF|F sweep_end -
+# ours: the button layouts (runtime/layout.cpp)
+S prompt S|F layout_now -|F layout_set FF|F layout_assist -
+# ours: the credits' light (runtime/gfx.h)
+F glow_start F|F glow_step -|F glow_spot @F|F glow_draw FF

@@ -1,0 +1,5 @@
+60 goto rmSequence1
+403 goto rmTrainstationEntrance
+423 bot 12000
+12453 shot q403
+12453 info
