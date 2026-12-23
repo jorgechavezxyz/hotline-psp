@@ -478,3 +478,10 @@ The change above only made the calculations faster. The PSP model and PPSSPP do 
 - Lateness is forgotten when the menu opens or closes, so no pictures are left out to catch up.
 - The menu is there at once instead of sliding in for 20 steps (the user's wish; `CHANGES` of objPauseUpdated in tools/project.py). Closing is unchanged. It can also be closed at once now; before, only after the 20 steps.
 - Expected results of the scripts `modern`, `dpad` and `fight` are new: shorter pauses, so other random numbers. Same rooms in the same order.
+
+### Screen tearing (2026-12-22; somebody playing on the PSP thought there was a lot of it)
+- Possible before, on a real PSP: the game waited for the refresh and then changed the picture itself. The sound threads go first; if they held it up for longer than about 0.8 ms, the change came while the screen was being drawn. How often is not known: mixing was only ever timed in PPSSPP (0.16 ms per 11.6 ms).
+- Now the change is handed over before the wait and the system makes it at the refresh (`show` before `vblank` in gfx_ge.cpp). No picture comes later or earlier than before.
+- Checked in PPSSPP with a throwaway build that held the game up for 3 ms after every refresh: 12300 of 12300 pictures changed at the refresh, none missed. 0 of 207 checksums differ.
+- The log line "refresh noticed too late N times" counts the moments that would have torn before.
+- Not tearing, and unchanged: the scan lines jump to a random place at every step (as in the original), and with the view tilted by a degree or so, straight lines get steps of one point that wander along.

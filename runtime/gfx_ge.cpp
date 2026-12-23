@@ -585,15 +585,16 @@ static void shot(const char* name) {
   for (int y = 1; y < 271; y++) { for (int x = 0; x < 480; x++) { Px c = p[y * 512 + x]; row[x * 3] = c; row[x * 3 + 1] = c >> 8; row[x * 3 + 2] = c >> 16; } sceIoWrite(f, row, sizeof row); } sceIoClose(f); free(p);
 }
 bool gfxDirect; static bool direct; static int easy; static uint32_t vbl, lastGe;      // direct: the picture appears one refresh earlier, while step and drawing fit into one
-static void vblank() { uint32_t v = vbl; if (gfxVsync) sceDisplayWaitVblankStart(); vbl = now(); if (direct && vbl - v > 20000) direct = false, easy = 0, gs.back++; }
-static void show(uint32_t ofs) { sceDisplaySetFrameBuf((void*)(0x44000000 + ofs), 512, PSP_DISPLAY_PIXEL_FORMAT_8888, gfxVsync ? PSP_DISPLAY_SETBUF_IMMEDIATE : PSP_DISPLAY_SETBUF_NEXTFRAME); }
+static void vblank() { uint32_t v = vbl; if (gfxVsync) { sceDisplayWaitVblankStart(); if (!sceDisplayIsVblank()) gs.late++; } vbl = now(); if (direct && vbl - v > 20000) direct = false, easy = 0, gs.back++; }
+// call it before vblank(): the system changes the picture itself at the refresh. Changed by this thread after the wait, it tore whenever the sound threads, which go first, held it up for longer than the 0.8 ms between two pictures (gs.late counts those)
+static void show(uint32_t ofs) { sceDisplaySetFrameBuf((void*)(0x44000000 + ofs), 512, PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME); }
 void beBegin() { gs.quads = gs.batches = gs.stamps = gs.tileQuads = 0; reap(false); }
 void beEnd() {
   if (!open_) return; if (!paintScreen) { gs.wait = 0; return; }                 // skipped picture: surface work stays in the open list for the next one
   flush(); while (!waiting.empty()) commit(waiting.back()); gs.listMost = std::max(gs.listMost, sceGuCheckList()); gs.quadMost = std::max(gs.quadMost, nq); sceGuFinish(); open_ = false; gcPicture(); uint32_t a = now(); wait(); const bool fits = gfxDirect && gfxVsync && gfxShotName.empty() && a - vbl + lastGe < 14500; bool drop = false;
-  if (direct && fits) { gs.early++; kick(); wait(); lastGe = geEnd - geStart; vblank(); show(drawOfs); }
+  if (direct && fits) { gs.early++; kick(); wait(); lastGe = geEnd - geStart; show(drawOfs); vblank(); }
   else if (direct) { gs.back++; kick(); direct = false; easy = 0; if (now() - vbl < 16000) vblank(); }      // too slow for that: back to drawing during the next step. This buffer is not on the screen, so it may start at once
-  else { lastGe = geEnd - geStart; vblank(); show(drawOfs ? 0 : FB); kick(); easy = fits ? easy + 1 : 0; if (easy >= 30) direct = drop = true; }      // going over: the next picture replaces this one before it was shown
+  else { lastGe = geEnd - geStart; show(drawOfs ? 0 : FB); vblank(); kick(); easy = fits ? easy + 1 : 0; if (easy >= 30) direct = drop = true; }      // going over: the next picture replaces this one before it was shown
 #ifdef GECOUNT
   lastGe = 1000;      // the model has no chip
 #endif
