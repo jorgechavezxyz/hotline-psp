@@ -470,3 +470,11 @@ The user found opening the pause menu laggy. The menu itself was cheap; the step
 
 Pictures against v1.0 (285, exact renderer): pause, level select, chapter, unlock and most others identical to the point; tilted text differs by rounding in up to 0.8% of the points; distance to the Mac's pictures the same or smaller (0.397/0.491/0.411/1.954% of points off; v1.0: 0.397/0.495/0.412/1.954%). Two level pictures had the first scan lines one row off in v1.0 and are right now.
 Tools: `COUNT=1 ./build_psp.sh` (counts points, runtime/gecount.h), `tools/menus.py` (recordings of menus), `tools/gefit.py` (points to time).
+
+### Pause menu again (2026-12-22, model and PPSSPP; the user still saw it lag on the PSP)
+The change above only made the calculations faster. The PSP model and PPSSPP do not time the memory card, and the logs of the real PSP show 37-113 ms for changing rooms. Pausing is a change of rooms.
+- The pause menu's room (28 bytes) was read from the card at every pause. It now stays in memory from the start: pausing and going on read nothing (counted: 0 reads).
+- For 1.5 s after pausing or going on, the log is not written to the card. Before, that came within 0.2 s, in the middle of the opening.
+- Lateness is forgotten when the menu opens or closes, so no pictures are left out to catch up.
+- The menu is there at once instead of sliding in for 20 steps (the user's wish; `CHANGES` of objPauseUpdated in tools/project.py). Closing is unchanged. It can also be closed at once now; before, only after the 20 steps.
+- Expected results of the scripts `modern`, `dpad` and `fight` are new: shorter pauses, so other random numbers. Same rooms in the same order.

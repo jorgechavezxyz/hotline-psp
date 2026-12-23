@@ -90,6 +90,8 @@ CHANGES[('objShowControls',(9,'1'))]=lambda t:'exit'             # no key setup 
 # music fades: this version of the source adds a hundredth of the asked volume instead of multiplying (the line for its older sound library, still there as a comment, multiplies)
 CHANGES[('script','sxeasy_setVolume')]=once('audio_sound_gain(global.currentsong,(argument0/100)+global.mvol,0)','audio_sound_gain(global.currentsong,argument0*global.mvol,0)')
 # with fades that work, a Restart from the pause menu kept the pause's half volume for the whole floor: the menu goes in the middle of a step, before it could turn the music up again
+# the menu is there at once instead of sliding in for a third of a second (the user's wish, 2026-12-22)
+CHANGES[('objPauseUpdated',(0,'0'))]=lambda t:once('blacky=0','blacky=1')(once('textdir2=0','textdir2=180')(once('blur=0','blur=1')(t)))
 CHANGES[('objPauseUpdated',(6,'53'))]=once('if select=2 {game_load(','if select=2 {if file_exists("newer") file_text_close(file_text_open_write("again")) sxeasy_setVolume(1) audio_stop_sound(sndPolice) audio_stop_sound(sndPhoneCall) game_load(')      # the siren and the ringing phone, the two looping effects, went on in the restarted chapter
 # the same after the bomb: R turns the music up again, but the slow return went on until the restart and left it where it was
 CHANGES[('objExplosion',(9,'82'))]=once('sxeasy_setVolume(1)','{vol=1 sxeasy_setVolume(1)}')

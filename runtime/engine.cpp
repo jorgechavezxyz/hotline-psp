@@ -34,11 +34,13 @@ bool loadPack(const char* dir) {
   }
   int n = I(); masksPacked = n < 0; if (masksPacked) n = I(); masks.assign(p, p + n); if (masks.empty()) masks.resize(1); for (auto& s : sprites) for (auto& f : s.f) if (f.mask < 0) f.bits = masks.data(); else if (!masksPacked) f.bits = &masks[f.mask]; free(m); packDir = dir; extern bool roomsWhole(const std::string&); if (!roomsWhole(dir)) { rt_warn("rooms.z is missing or cut short"); return false; } return gfxLoad(dir);
 }
+static int pauseRoom() { static const int k = [] { int k = 0; while (k < N_room && strcmp(NAMES_room[k], "rmPause")) k++; return k; }(); return k; }
 static void readRoom(Room& r) {
+  static Room kept; static bool have; const bool pause = &r == &rooms[pauseRoom()]; if (pause && have) { r.inst = kept.inst; r.tile = kept.tile; return; }      // the pause menu's room stays in memory: reading it from the card held the game up for some 40 ms at every pause
   static_assert(sizeof(InstDef) == 28 && sizeof(Tile) == 36, "rooms.bin layout"); r.inst.resize(r.ninst); r.tile.resize(r.ntile);
   size_t a = 28 * r.ninst, b = 36 * r.ntile; std::vector<uint8_t> d(a + b);
   if (!readRoomData(packDir, (int)(&r - rooms.data()), r.at, d.data(), a + b)) { r.inst.clear(); r.tile.clear(); rt_warn("room data is missing or damaged"); return; }
-  memcpy(r.inst.data(), d.data(), a); memcpy(r.tile.data(), d.data() + a, b);
+  memcpy(r.inst.data(), d.data(), a); memcpy(r.tile.data(), d.data() + a, b); if (pause) kept = r, have = true;
 }
 // ---- collision, in Studio 1.4's whole-pixel mode
 static Sprite* spr(float s) { return s >= 0 && s < sprites.size() ? &sprites[(int)s] : nullptr; }
@@ -523,13 +525,13 @@ static void load(const Save& s) {
   std::vector<Instance*> l(all_.begin(), all_.begin() + s.inst.size()); size_t at = s.inst.size(); rt_set_live(l, s.next); float t = R.current_time; G = s.g; R = s.r; R.current_time = t; runsStale = true; if (!(tiles == s.tiles)) { tilesVer++; tiles = s.tiles; } layerHidden = s.hidden; here = &rooms[s.room]; stillLayout();
   for (auto& k : s.stash) { auto& d = stash[k.first]; d.left = k.second; d.inst.assign(all_.begin() + at, all_.begin() + at + k.second->inst.size()); at += k.second->inst.size(); }
 }
-void gameStart() { index(); static Input none; input = &none; gfxMouse(); G = fresh; enter(0); }
+void gameStart() { index(); static Input none; input = &none; gfxMouse(); G = fresh; if (pauseRoom() < N_room) readRoom(rooms[pauseRoom()]); enter(0); }
 int stashed() { int n = 0; for (auto& s : stash) n += (int)s.second.inst.size(); return n; }      // tests
 static void settlePending() {
   for (int n = 0; pend && pend != END && n < 20; n++) {
     int p = pend; pend = NONE;
     auto note = [&](const char* w) { if (rt_log) { char b[80]; snprintf(b, sizeof b, "%s %s", w, NAMES_room[(int)R.room]); rt_log(b); } }; note("leaving");
-    static const int PAUSE = [] { int k = 0; while (k < N_room && strcmp(NAMES_room[k], "rmPause")) k++; return k; }();
+    const int PAUSE = pauseRoom();
     if (p == GOTO) { const bool quick = pendRoom == PAUSE || ((int)R.room == PAUSE && stash.count(pendRoom)); enter(pendRoom); if (!quick) sweepSurfaces(), rt_free && rt_free() < 4 << 20 && gfxGiveBack(); }      // into the pause menu and back without the search for unused surfaces: 5 ms, and it held up the menu. The next real change of rooms does it
     else if (p == LOAD) {
       load(*saves[pendFile]), sweepSurfaces(true); if (pendFile == key("restart.dat") && musSong != saves[pendFile]->song) { if (saves[pendFile]->song < 0) musStop(); else audio_play_sound(G.v_currentsong, 100, 1); }      // Restart from a home, a shop or a boss: its song went on in the chapter's first room
