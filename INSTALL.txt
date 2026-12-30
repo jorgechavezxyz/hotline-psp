@@ -9,8 +9,8 @@ Needs a PSP with custom firmware and about 115 MB on the memory card.
 
 Always copy EBOOT.PBP and the data folder together: they belong to the same version.
 
-Controls: MODERN, CLASSIC and D-PAD, on the Controls page of the title screen. SQUARE there changes the buttons, TRIANGLE makes a layout of your own.
-UP or DOWN there chooses what aims: the buttons, or the stick. With the stick, SQUARE, TRIANGLE, CIRCLE and CROSS walk (in the D-PAD layout the D-pad walks).
+Controls: MODERN (default), CLASSIC, D-PAD and custom presets, on the Controls page of the title screen.
+Left / Right cycles presets; Up / Down chooses what aims (buttons or stick); Cross toggles aim assist; Square edits buttons; Triangle makes a custom preset.
 Languages: Options > Language.
 Achievements: the title menu's Achievements page lists all 35 and saves them with your progress.
 After sleep the game comes back paused if you were in a level.

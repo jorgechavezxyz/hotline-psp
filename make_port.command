@@ -65,7 +65,7 @@ F=0; for p in ${P[@]+"${P[@]}"}; do wait $p || F=1; done; cat "$W"/bin/o.* 2> /d
 run "Translating the game's code, test version" ./build_mac.sh data/gmx || die "The test version could not be built."
 same() { local r; r=$(build/hm data/pack --fast --replay data/replays/metro.hmr | tail -1); echo "$r"; [[ "$r" == *" 0 of "*" checksums differ"* ]]; }
 run "Test: replaying chapters 1 and 2" same || die "The game does not behave like the tested port."
-icon() { mkdir -p build/icon && printf '260 shot title\n261 end\n' > build/icon/s.txt && build/hm data/pack --fast --out build/icon --script build/icon/s.txt && "$PY" tools/psp_icons.py build/icon/title.ppm data/psp; }
+icon() { "$PY" tools/psp_icons.py data/psp; }
 run "Menu icon" icon || die "The menu icon could not be made."
 run "PSP version" ./build_psp.sh || die "The PSP version could not be built."
 O="$W/PSP/GAME/HOTLINE"; mkdir -p "$O" && rsync -a --delete build/psp/HOTLINE/ "$O/" && rsync -a --delete build/psp/HMPACKED/ "$W/PSP/GAME/HMPACKED/" && [ -s "$O/EBOOT.PBP" ] && [ "$(ls "$O/data/music"/*.mp3 | wc -l)" -eq 22 ] && ls "$O"/data/{meta,rooms,tex,sound}.z >> "$L" || die "The finished folder is not complete."

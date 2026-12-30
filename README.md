@@ -21,11 +21,37 @@ Not an emulator, not a stream: the original game code, translated to C++, on a n
 
 - **All 20 chapters**, with masks, weapons, combos, grades, bosses, the biker's story and the puzzle ending
 - **Music and sound**: 22 songs and all effects
-- **Made for the PSP's buttons**: three layouts, aiming with the buttons or the stick, buttons you can change, lock-on, optional aim assist, and PSP button prompts throughout the game
+- **Made for the PSP's buttons**: three built-in layouts — **Classic** (the original bindings), **Modern** (the PSP demo preset: the analog stick walks and the D-pad aims) and **D-Pad** (the same bindings with the D-pad walking and the analog stick aiming) — plus saved custom presets, an in-game binding editor, PSP system-keyboard renaming, aiming with buttons or the stick, lock-on, optional aim assist, PSP button prompts throughout the game, and custom bindings in a text file
 - **Nine languages**: English, French, Portuguese (Brazil), Spanish, Russian, German, Polish, Italian and Japanese, with the game's own text and fonts. Switch them in **Options → Language** with Left / Right or **L / R**; the choice is kept with your progress
 - **Achievements**: all 35 Steam achievements triggered and stored locally with their progress stats, a localized **Achievements** page in the title menu with unlocked and locked icons, hidden entries and progress bars, and a slide-in pop-up with sound
 - **Saves and sleep mode**: put the PSP to sleep in the middle of a level, and the game pauses when it wakes
 - **Small**: 113 MB in total, nearly all of it music. The program and all other data take about 10 MB
+
+## Controls and languages
+
+From the title menu, **Options** opens **Controls**, **Volume** and **Language**. On the **Controls** page, Left / Right cycle presets, Up / Down chooses what aims (buttons or stick), Cross toggles aim assist, Square opens the in-game binding editor, Triangle copies the current bindings into a new custom preset and opens the PSP system keyboard to name it, R renames the current custom preset through the system keyboard, Select deletes the selected custom preset (press it twice to confirm), and Circle goes back. On the **Language** page, Left / Right or L / R switch the language, and Circle or Cross returns to Options. In the editor, Up / Down pick an action, Left / Right pick a button, Cross toggles that button on the action, Square clears the action, Triangle creates a new custom preset and opens the keyboard, R renames the current custom preset, Select resets the preset to its base layout defaults, and Circle returns. Custom presets, their names and edited bindings are kept with your progress.
+
+- **Presets**:
+  - **Modern** (the default on a new PSP, the main preset of the PSP demo): the **analog stick** walks in any direction and the **D-pad** aims; **R** attacks; **L** picks up and throws; **Cross** executes and interacts; **Circle** skips dialogue; **Square** holds the aim while moving (and looks ahead while standing); **Triangle** toggles the original gamepad-style lock-on (the enemy nearest the cursor); **Start** opens the pause menu. Optional aim assist can be switched on or off on the Controls page.
+  - **Classic**: the original scheme — the **face buttons** aim, the **analog stick** walks, **R** attacks, **L** picks up and throws, **D-pad up** locks on (held), **down** finishes, **left** looks ahead. With aim set to the stick, the **analog stick** aims at any angle and the face buttons walk.
+  - **D-Pad**: the same Modern bindings, with the **D-pad** walking in any direction and the **analog stick** aiming, for players who prefer the D-pad or have a drifting stick. Up / Down on Controls swaps the stick and D-pad roles for Modern and D-Pad too.
+
+- **`controls.txt`** (or **`controls.ini`**) next to `EBOOT.PBP` remaps buttons, one setting per line; `#` starts a note. Several buttons can share an action with `+` or `,`. Example for lock-on on Triangle in any layout:
+
+  ```
+  layout dpad
+  lock triangle
+  # lock up+triangle
+  # fire r
+  # pick l
+  # finish down
+  # aim_up triangle
+  # aim_down cross
+  # aim_left square
+  # aim_right circle
+  ```
+
+  Actions: `lock`, `fire` (`attack`, `shoot`), `pick` (`throw`, `grab`, `use`), `finish` (`execute`), `look`, `skip`, `aim_up`, `aim_down`, `aim_left`, `aim_right`. Buttons: `up`, `down`, `left`, `right`, `l`, `r`, `triangle`, `circle`, `cross` (`x`), `square`, `select`, `start`, `none`. The numeric tuning settings of `runtime/controls.h` (`assist`, `nub`, `wait`, `snap`, `keep`, `finish`, `hold`, `lock`, `full`, `swap`, `aimstick`, `dead`, `rest`) work too, `layout` accepts `classic`, `modern` or `dpad`, and `language` accepts a code or name (`ru`, `russian`, …).
 
 ## Screenshots
 

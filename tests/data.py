@@ -73,9 +73,9 @@ print('rooms',nr,'bad',rbad,'largest',big,'last end ok',o+l==len(rz))
 i=0;rm=[];hb=0
 while i+1<nH and H[i+1]:rm.append(H[i]);hb+=any(k>=nS for k in H[i+2:i+2+H[i+1]]);i+=2+H[i+1]
 sz=lambda k:S[k][1]*S[k][2]//(1 if S[k][5] else 2)
-print('hint rooms',len(rm),'dupes',len(rm)-len(set(rm)),'max',max(rm),'of',nr,'bad sheets',hb,'left',nH-i,'table lines',len(R('tools/art_hints.txt').split(b'\n'))-2)
+print('hint rooms',len(rm),'dupes',len(rm)-len(set(rm)),'max',max(rm) if rm else 0,'of',nr,'bad sheets',hb,'left',nH-i,'table lines',len(R('tools/art_hints.txt').split(b'\n'))-2)
 
-assert not bad and not rbad and not mb and not hb and c==8826 and exact+red==n and red<=10 and not big_e,'pictures, masks, rooms or hints differ'
+assert not bad and not rbad and not mb and not hb and (not nH or (rm and max(rm)<nr)) and c==8826 and exact+red==n and red<=10 and not big_e,'pictures, masks, rooms or hints differ'
 
 # sounds
 import wave,project,sounds

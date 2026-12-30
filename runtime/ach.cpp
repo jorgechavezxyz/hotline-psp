@@ -902,6 +902,9 @@ float ach_open() {
     int total = (int)achs.size();
     if (screenSel < 0 || screenSel >= total)
       screenSel = 0;
+    gfxWarmFont(r_fntMenu);
+    gfxWarmFont(r_fntDetails);
+    gfxWarmFont(r_fntFeats);
   }
   return 1;
 }
