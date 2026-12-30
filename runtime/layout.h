@@ -14,4 +14,5 @@ void layoutWrite();             // writes layout.dat from the current layout, as
 Str layoutPresetName(int layout);       // name shown for a built-in or custom preset
 Str prompt(const Str& k);       // what the chosen layout/bindings call a button or action
 Str layoutButtonText(unsigned mask);      // button pictures/names for a binding mask
+const char* layoutWord(const char* en);   // a word of the layout/UI table in the current language
 float layout_is_custom();       // current layout/preset is a custom preset made in the editor

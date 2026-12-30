@@ -11,7 +11,7 @@ class C:
 def meta(b):
     c=C(b);I=c.I;m={}
     m['spr']=[(h:=I(10),[I(6) for _ in range(h[4])]) for _ in range(I(1)[0])]
-    m['bg']=[I(3) for _ in range(I(1)[0])];m['font']=[(h:=I(5),[I(7) for _ in range(h[3])]) for _ in range(I(1)[0])];m['snd']=I(I(1)[0]);m['room']=[(I(8),I(96),I(80),I(3)) for _ in range(I(1)[0])];m['tail']=b[c.at:];return m
+    m['bg']=[I(3) for _ in range(I(1)[0])];m['font']=[(h:=I(5),[I(9) for _ in range(h[3])]) for _ in range(I(1)[0])];m['snd']=I(I(1)[0]);m['room']=[(I(8),I(96),I(80),I(3)) for _ in range(I(1)[0])];m['tail']=b[c.at:];return m
 a,b=meta(M0),meta(M)
 assert M0[:4]==M[:4];print('snd',a['snd']==b['snd'],'rooms head',a['room']==b['room'],len(a['room']))
 # tex
@@ -75,7 +75,7 @@ while i+1<nH and H[i+1]:rm.append(H[i]);hb+=any(k>=nS for k in H[i+2:i+2+H[i+1]]
 sz=lambda k:S[k][1]*S[k][2]//(1 if S[k][5] else 2)
 print('hint rooms',len(rm),'dupes',len(rm)-len(set(rm)),'max',max(rm),'of',nr,'bad sheets',hb,'left',nH-i,'table lines',len(R('tools/art_hints.txt').split(b'\n'))-2)
 
-assert not bad and not rbad and not mb and not hb and c==8826 and exact+red==9681 and red<=10 and not big_e,'pictures, masks, rooms or hints differ'
+assert not bad and not rbad and not mb and not hb and c==8826 and exact+red==n and red<=10 and not big_e,'pictures, masks, rooms or hints differ'
 
 # sounds
 import wave,project,sounds

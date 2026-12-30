@@ -12,6 +12,8 @@ Tex bePicture(int pix, int w, int h); Tex beSurface(Target*);
 Target* beScreen(); Target* beCreate(int w, int h); void beFree(Target*); void beForget(Target*); void beAim(Target*); void beClear(Px);
 int beGrab(Target*, int x, int y, int w, int h); void beDrop(int pix);   // copy part of a target into a new picture
 void beBegin(); void beEnd();
+// the runtime's own screens (achievements and their pop-up) draw with the game's fonts and textures
+void gfxAchBegin(); void gfxAchEnd(); void gfxDrawIcon(int fontIdx, float x, float y, float w, float h, int tint, float alpha); float gfxTextWidth(int fontId, const char* s);
 // The credits' light. The game keeps two layers, three times the room's size, and every step lays them over each other, a little larger; only every ninth point is ever seen. The Mac does exactly that, smooth scaling included.
 // The PSP does the same sum at the room's size, see gfx_ge.cpp. text: the surface with the names, drawn exactly (its alpha in a picture of its own)
 struct Spot { int pix, w, h; float ox, oy, x, y, scale, angle; Px c; };      // one spot of light: picture, its middle, place, size, turn, colour

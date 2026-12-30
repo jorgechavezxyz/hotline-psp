@@ -22,6 +22,8 @@ Not an emulator, not a stream: the original game code, translated to C++, on a n
 - **All 20 chapters**, with masks, weapons, combos, grades, bosses, the biker's story and the puzzle ending
 - **Music and sound**: 22 songs and all effects
 - **Made for the PSP's buttons**: three layouts, aiming with the buttons or the stick, buttons you can change, lock-on, optional aim assist, and PSP button prompts throughout the game
+- **Nine languages**: English, French, Portuguese (Brazil), Spanish, Russian, German, Polish, Italian and Japanese, with the game's own text and fonts. Switch them in **Options → Language** with Left / Right or **L / R**; the choice is kept with your progress
+- **Achievements**: all 35 Steam achievements triggered and stored locally with their progress stats, a localized **Achievements** page in the title menu with unlocked and locked icons, hidden entries and progress bars, and a slide-in pop-up with sound
 - **Saves and sleep mode**: put the PSP to sleep in the middle of a level, and the game pauses when it wakes
 - **Small**: 113 MB in total, nearly all of it music. The program and all other data take about 10 MB
 
@@ -91,7 +93,7 @@ That is checked by machine. `./check_all.sh full` runs 22 checks in about seven 
 | **PSP-3000** | Earlier builds ran on the real console from the menu into chapter 2, smoothly but for a few dropped pictures. The newest version, and waking from sleep, have only been tested in the emulator so far |
 | **PSP-1000** | Half the memory. Built in and passes the tests in the emulator, not yet tried on a real one |
 
-Left out: Steam features, leaderboards, and the project's bonus and community rooms.
+Left out: online Steam features, leaderboards, and the project's bonus and community rooms.
 
 ## Play
 

@@ -3,11 +3,13 @@
 #include "game.h"
 #include <string>
 #include <vector>
+struct Input;
 struct Frame { short x, y, w, h; int pix, mask; const uint8_t* bits; };                  // crop inside the sprite; pix is for the drawing part (texOf); mask is a byte offset or -1; bits: the collision mask, null until it is unpacked
 struct Sprite { int w, h, ox, oy; bool prec; int l, t, r, b; std::vector<Frame> f; };
 struct Image { int w, h, pix; };
-struct Glyph { int ch, x, y, w, h, shift, offset; };
+struct Glyph { int ch, x, y, w, h, shift, offset; int inkTop = 0, inkBot = 0; };      // ink rows inside the cell (bot exclusive); empty cell: both 0
 struct Font { Image img; int height; Glyph* map[256]; std::vector<Glyph> g; };
+Glyph* fontGlyph(Font* f, int ch);
 struct ViewDef { int visible, x, y, w, h, px, py, pw, ph, hb, vb, obj; };
 struct BgDef { int visible, fore, idx, x, y, ht, vt, hs, vs, stretch; };
 struct InstDef { int obj, colour; float x, y, sx, sy, rot; };
@@ -17,7 +19,7 @@ extern std::vector<Sprite> sprites; extern std::vector<Image> images; extern std
 extern std::vector<uint8_t> masks; extern bool smallMemory; extern int (*rt_free)(); bool unpackRaw(const uint8_t* in, size_t n, uint8_t* out, size_t size); bool gfxLoad(const std::string& dir);
 extern std::vector<Tile> tiles; extern int tilesVer;                // tilesVer goes up whenever tiles change
 extern std::map<int, bool> layerHidden; extern Room* here; extern int frameNo; extern void (*rt_log)(const char*); extern void (*rt_profile)(int obj, int type, bool enter);
-bool loadPack(const char* dir); uint8_t* loadFile(const std::string& base, size_t& size); bool readRoomData(const std::string& dir, int room, int at, void* out, size_t size);
+bool loadPack(const char* dir); void achLoadPack(const char* dir); void achLoadState(); bool achStep(const Input& in); void achDraw(); uint8_t* loadFile(const std::string& base, size_t& size); bool readRoomData(const std::string& dir, int room, int at, void* out, size_t size);
 void unlockAll(bool letters = false); std::string saveText(); bool saveRestore(const std::string& text); extern int filesVer;   // progress and settings as one text; filesVer goes up when the game writes a file
 // input for the coming step: keys by GameMaker code, mouse in display coordinates
 struct Input { bool key[256] = {}; bool button[4] = {}; int wheel = 0; float mx = 720, my = 405; };

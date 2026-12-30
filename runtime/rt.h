@@ -28,6 +28,7 @@ public:
     r.b = (Buf*)::operator new(sizeof(Buf) + n); r.b->refs = 1; if (s) memcpy(r.b->s, s, n); r.b->s[n] = 0; r.p = r.b->s; return r;
   }
   static Str copy(const char* s) { return copy(s, strlen(s)); }
+  static Str borrow(const char* s) { Str r; r.p = s ? s : ""; return r; }      // text that outlives the Str: a literal or the loaded language table
   const char* c() const { return p; }
   int len() const { return (int)strlen(p); }
   bool owned() const { return b != nullptr; }                         // holds memory of its own: a plain copy will not do
@@ -44,6 +45,7 @@ public:
 Str str(float v);             // GML string(): whole numbers plain, others with 2 decimals
 inline Str str(const Str& s) { return s; }
 float real(const Str& s);
+Str locS(int id, const char* en);      // localized string of a literal (runtime/lang.cpp); id -1: only PSP button names in it
 // ---- comparisons: Studio 1.4 treats numbers within 0.00001 as equal, and true as > 0.5
 constexpr float EPS = 1e-5f;
 inline bool T(float v) { return v > 0.5f; }

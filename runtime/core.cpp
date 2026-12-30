@@ -1,5 +1,6 @@
 // Runtime core: numbers, text, instances, `with`, events, lists, text files. No graphics or sound here.
 #include "game.h"
+#include "lang.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -51,15 +52,48 @@ float merge_color(float a, float b, float t) {
 Str str(float v) { char b[48]; double r = std::nearbyint((double)v); snprintf(b, sizeof b, r == v ? "%.0f" : "%.2f", r == v ? r + 0.0 : (double)v); return Str::copy(b); }
 float real(const Str& s) { return (float)atof(s.c()); }
 Str string(const Str& s) { return s; }
-Str chr(float c) { char b[2] = {(char)(int)c, 0}; return Str::copy(b); }
-float ord(const Str& s) { return (float)(unsigned char)s.c()[0]; }
-float string_length(const Str& s) { return (float)s.len(); }
-Str string_copy(const Str& s, float a, float n) { int i = std::max(1, (int)a), l = s.len(), c = (int)n; if (i > l || c <= 0) return Str(); return Str::copy(s.c() + i - 1, std::min(c, l - i + 1)); }
+Str chr(float c) { std::string o; int cp = (int)c; if (cp > 0) utf8Append(o, cp); return Str::copy(o.data(), o.size()); }
+float ord(const Str& s) { if (!*s.c()) return 0; const char* p = s.c(); return (float)utf8Decode(p); }
+float string_length(const Str& s) { int n = 0; for (const char* p = s.c(); *p;) { utf8Decode(p); n++; } return (float)n; }
+Str string_copy(const Str& s, float a, float n) {
+  int i = std::max(1, (int)a), c = (int)n; if (c <= 0) return Str();
+  const char* p = s.c(); for (int k = 1; *p && k < i; k++) utf8Decode(p); if (!*p) return Str();
+  const char* q = p; while (c-- > 0 && *q) utf8Decode(q);
+  return Str::copy(p, q - p);
+}
 float string_count(const Str& k, const Str& s) { int n = 0, l = k.len(); if (l) for (const char* p = s.c(); (p = strstr(p, k.c())); p += l) n++; return (float)n; }
 template <class F> static Str mapped(const Str& s, F f) { std::string o; for (const char* p = s.c(); *p; p++) f(o, *p); return Str::copy(o.data(), o.size()); }
 Str string_digits(const Str& s) { return mapped(s, [](std::string& o, char c) { if (c >= '0' && c <= '9') o += c; }); }
-Str string_lower(const Str& s) { return mapped(s, [](std::string& o, char c) { o += c >= 'A' && c <= 'Z' ? c + 32 : c; }); }
-Str string_upper(const Str& s) { return mapped(s, [](std::string& o, char c) { o += c >= 'a' && c <= 'z' ? c - 32 : c; }); }
+int utf8Decode(const char*& p) {
+  const unsigned char* s = (const unsigned char*)p; unsigned c = *s;
+  if (c < 0x80) { p++; return (int)c; }
+  if ((c & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) { p += 2; return ((c & 31) << 6) | (s[1] & 63); }
+  if ((c & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) { p += 3; return ((c & 15) << 12) | ((s[1] & 63) << 6) | (s[2] & 63); }
+  if ((c & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) { p += 4; return ((c & 7) << 18) | ((s[1] & 63) << 12) | ((s[2] & 63) << 6) | (s[3] & 63); }
+  p++; return c;
+}
+void utf8Append(std::string& o, int cp) {
+  if (cp < 0x80) o += (char)cp;
+  else if (cp < 0x800) { o += (char)(0xC0 | cp >> 6); o += (char)(0x80 | (cp & 63)); }
+  else if (cp < 0x10000) { o += (char)(0xE0 | cp >> 12); o += (char)(0x80 | (cp >> 6 & 63)); o += (char)(0x80 | (cp & 63)); }
+  else { o += (char)(0xF0 | cp >> 18); o += (char)(0x80 | (cp >> 12 & 63)); o += (char)(0x80 | (cp >> 6 & 63)); o += (char)(0x80 | (cp & 63)); }
+}
+static int caseCp(int c, bool upper) {
+  if (c >= 'a' && c <= 'z') return upper ? c - 32 : c;
+  if (c >= 'A' && c <= 'Z') return upper ? c : c + 32;
+  if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return upper ? c : c + 0x20;
+  if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return upper ? c - 0x20 : c;
+  if (c >= 0x100 && c <= 0x17F && c != 0x131 && c != 0x138 && c != 0x149) { bool lo = c & 1; return upper ? (lo ? c - 1 : c) : (lo ? c : c + 1); }
+  if (c >= 0x410 && c <= 0x42F) return upper ? c : c + 0x20;
+  if (c >= 0x430 && c <= 0x44F) return upper ? c - 0x20 : c;
+  if (c == 0x401) return upper ? c : 0x451; if (c == 0x451) return upper ? 0x401 : c;
+  return c;
+}
+static Str caseMap(const Str& s, bool upper) {
+  std::string o; for (const char* p = s.c(); *p;) { int c = utf8Decode(p); utf8Append(o, caseCp(c, upper)); } return Str::copy(o.data(), o.size());
+}
+Str string_lower(const Str& s) { return caseMap(s, false); }
+Str string_upper(const Str& s) { return caseMap(s, true); }
 Str string_replace(const Str& s, const Str& a, const Str& b) { const char* f = a.len() ? strstr(s.c(), a.c()) : nullptr; if (!f) return s; return Str::copy(s.c(), f - s.c()) + b + Str::copy(f + a.len()); }
 // ---- instances. byObj[o] holds o and all its descendants, oldest first
 static std::vector<Instance*> live, junk; static std::vector<uint16_t> liveObj;       // liveObj: object numbers of `live`, close together in memory

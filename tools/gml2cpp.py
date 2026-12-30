@@ -1,7 +1,45 @@
 """Translate a GameMaker: Studio 1.x project to C++.  usage: gml2cpp.py <gmx project> <out dir>
 The output is derived from the game: never publish it."""
-import sys,os,re,collections,zlib
+import sys,os,re,collections,zlib,glob
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)));import gml,project
+# English game text -> id in the localization table, for literals that are shown. A few strings that are used as keys stay English.
+LOCMAP={};NO_LOC=set()
+def load_loc_map():
+    path=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),'data','lang','loc.bin')
+    if not os.path.exists(path): return
+    import extract_languages as EL
+    n,langs=EL.load_loc(path)
+    en=next((l[2] for l in langs if l[0]=='en'),None)
+    if en is None: return
+    by={}
+    for i,s in enumerate(en):
+        if s: by.setdefault(s.strip(),[]).append(i)
+    for s,ids in by.items():
+        if len(ids)==1: LOCMAP[s]=ids[0]; continue
+        best=ids[0]; bs=-1
+        for c in ids:
+            sc=0
+            for code,name,ss in langs:
+                t=ss[c] if c<len(ss) else ''
+                if not t: continue
+                sc+=sum(1 for j in ids if j<len(ss) and ss[j]==t)
+            if sc>bs: bs=sc; best=c
+        LOCMAP[s]=best
+    # literal differences between the gmx source and the table
+    for a,b in [('...HEAVY BLOW FOR THE RUSO-','...HEAVY BLOW FOR THE RUSSO-'),('Crazy..? What you need to','Crazy...? What you need to'),('ruso-american coalition...','russo-american coalition...'),('PLEASE BE discreet!','PLEASE BE DISCRETE!'),('Who is leaving messages','Who are leaving messages'),('Raging bull','Raging Bull')]:
+        if b in LOCMAP: LOCMAP[a]=LOCMAP[b]
+def load_no_loc():
+    root=os.path.dirname(os.path.dirname(os.path.abspath(__file__)));g=os.path.join(root,'data','gmx')
+    def lit(s): return s.replace('\\"','"').replace('\\n','\n')
+    for f in glob.glob(g+'/scripts/*.gml')+glob.glob(g+'/objects/*.gmx'):
+        try: t=open(f,encoding='utf-8-sig',errors='replace').read()
+        except: continue
+        for m in re.finditer(r'ds_list_add\s*\(\s*global\.bonuslist\s*,\s*"((?:[^"\\]|\\.)*)"',t): NO_LOC.add(lit(m.group(1)))
+        for m in re.finditer(r'string_count\s*\(\s*"((?:[^"\\]|\\.)*)"',t): NO_LOC.add(lit(m.group(1)))
+        if os.path.basename(f)=='scrCompileBonusList.gml':
+            for m in re.finditer(r'"((?:[^"\\]|\\.)*)"',t): NO_LOC.add(lit(m.group(1)))
+    NO_LOC.add('x combo'); NO_LOC.add('X combo')
+load_loc_map();load_no_loc()
 CONST={'true':1,'false':0,'noone':-4,'all':-3,'pi':3.14159265,
  'c_black':0,'c_white':0xffffff,'c_aqua':0xffff00,'c_fuchsia':0xff00ff,'c_gray':0x808080,'c_yellow':0x00ffff,'c_red':0x0000ff,'c_maroon':0x000080,'c_dkgray':0x404040,'c_orange':0x40a0ff,'c_ltgray':0xc0c0c0,'c_lime':0x00ff00,'c_teal':0x808000,'c_navy':0x800000,'c_purple':0x800080,'c_blue':0xff0000,'c_green':0x008000,'c_olive':0x008080,'c_silver':0xc0c0c0,
  'bm_normal':0,'bm_add':1,'bm_max':2,'bm_subtract':3,'fa_left':0,'fa_center':1,'fa_right':2,'fa_top':0,'fa_middle':1,'fa_bottom':2,'pr_trianglestrip':5,'ty_real':0,'ty_string':1,'dll_cdecl':0,'dll_stdcall':1,
@@ -136,7 +174,12 @@ class Tr:
         k=e[0]
         if k=='num':
             v=e[1];return(('%d.0f'%v if v==int(v) and abs(v)<1e15 else'%.9gf'%v if '.' in '%.9g'%v or 'e' in '%.9g'%v else'%.9g.0f'%v),'F')
-        if k=='str':return('Str("%s")'%octal(e[1].replace('\\','\\\\').replace('"','\\"').replace('\r','').replace('\n','\\n')),'S')
+        if k=='str':
+            s=e[1]; lit=octal(s.replace('\\','\\\\').replace('"','\\"').replace('\r','').replace('\n','\\n'))
+            key=s.strip().strip('#').strip(); skip=u.name=='scrGetMessageFrench' or key in NO_LOC or s.strip() in NO_LOC
+            if not skip and key in LOCMAP: return ('locS(%d,"%s")'%(LOCMAP[key],lit),'S')
+            if not skip and ('\b' in s or re.search(r'%[A-Z_]{3,}%',s)): return ('locS(-1,"%s")'%lit,'S')
+            return ('Str("%s")'%lit,'S')
         if k=='un':
             if e[1]=='!':return('!%s'%t.par(t.ex(u,e[2],'B')),'B')
             c=t.par(t.ex(u,e[2],'F'));return('(float)~(int)'+c if e[1]=='~' else e[1]+c,'F')

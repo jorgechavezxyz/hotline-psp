@@ -1,6 +1,7 @@
 // Every GameMaker drawing call, turned into textured triangles at one room pixel per screen pixel. Shared by the Mac and the PSP;
 // gfx_soft.cpp (Mac, reference picture) or gfx_ge.cpp (PSP graphics chip) fills them in.
 #include "gfx.h"
+#include "lang.h"
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -101,7 +102,7 @@ float draw_set_alpha(float a) { alpha_ = a; return 0; }
 float draw_set_blend_mode(float b) { blend = (int)b; return 0; }
 float draw_set_color(float c) { colour_ = c; return 0; }
 float draw_set_colour(float c) { colour_ = c; return 0; }
-float draw_set_font(float f) { font = (int)f; return 0; }
+float draw_set_font(float f) { font = langFont((int)f); return 0; }
 float draw_set_halign(float a) { halign = (int)a; return 0; }
 float draw_set_valign(float a) { valign = (int)a; return 0; }
 float d3d_set_fog(float on, float c, float, float) { fog = T(on); fogC = (Px)(int)c; return 0; }
@@ -116,14 +117,20 @@ static bool inGui; float display_set_gui_size(float w, float h) { if (w > 0 && h
 // ---- text: '#' starts a new line, "\#" is a real #
 static std::vector<std::string> lines(const Str& s) { std::vector<std::string> l(1); for (const char* p = s.c(); *p; p++) { if (*p == '\\' && p[1] == '#') { l.back() += '#'; p++; } else if (*p == '#' || *p == '\n') l.emplace_back(); else if (*p != '\r') l.back() += *p; } return l; }
 static Font* fnt() { return font >= 0 && font < (int)fonts.size() ? &fonts[font] : &fonts[0]; }
-static int width(Font* f, const std::string& s) { int w = 0; for (unsigned char c : s) if (f->map[c]) w += f->map[c]->shift; return w; }
+Glyph* fontGlyph(Font* f, int ch) {
+  if (!f) return nullptr;
+  if (ch >= 0 && ch < 256) return f->map[ch];
+  auto it = std::lower_bound(f->g.begin(), f->g.end(), ch, [](const Glyph& g, int c) { return g.ch < c; });
+  return it != f->g.end() && it->ch == ch ? &*it : nullptr;
+}
+static int width(Font* f, const std::string& s) { int w = 0; for (const char* p = s.c_str(); *p;) { int cp = utf8Decode(p); if (Glyph* g = fontGlyph(f, cp)) w += g->shift; } return w; }
 static bool inFrame;                                                 // every picture starts with a clear: what is drawn on the screen between two pictures is never seen (the date of a home: 200 texts, 45 ms on a PSP)
 static void text(float x, float y, const Str& s, const float* col, float al, float xs, float ys, float ang) {
   if (tgt == screen && !inFrame && !taking) return;
   Font* f = fnt(); auto l = lines(s); float top = valign == 1 ? -(float)(f->height * (int)l.size() / 2) : valign == 2 ? -(float)(f->height * (int)l.size()) : 0; Tex t = bePicture(f->img.pix, f->img.w, f->img.h);
   for (size_t i = 0; i < l.size(); i++) {
     int w = width(f, l[i]); float px = halign == 1 ? -(float)(w / 2) : halign == 2 ? -(float)w : 0, py = top + (float)i * f->height;
-    for (unsigned char c : l[i]) if (Glyph* g = f->map[c]) {
+    for (const char* q = l[i].c_str(); *q;) { int cp = utf8Decode(q); Glyph* g = fontGlyph(f, cp); if (!g) continue;
       float a = w ? (float)(px - (halign == 1 ? -(float)(w / 2) : halign == 2 ? -(float)w : 0)) / w : 0, b = w ? a + (float)g->shift / w : 1, c4[4] = {merge_color(col[0], col[1], a), merge_color(col[0], col[1], b), merge_color(col[3], col[2], b), merge_color(col[3], col[2], a)};
       if (g->w && g->h) picture(t, (float)g->x, (float)g->y, (float)g->w, (float)g->h, x, y, -(px + g->offset), -py, xs, ys, ang, c4, al); px += g->shift;
     }
@@ -136,7 +143,7 @@ static void pixelText(float x, float y, const Str& s, const float* col, float al
   float c = 1, sn = 0; if (ang != 0) { c = rt_sind(ang, 1); sn = rt_sind(ang, 0); }
   for (size_t i = 0; i < l.size(); i++) {
     int w = width(f, l[i]); float org = halign == 1 ? -(float)(w / 2) : halign == 2 ? -(float)w : 0, px = org, py = top + (float)i * f->height;
-    for (unsigned char ch : l[i]) if (Glyph* g = f->map[ch]) {
+    for (const char* q = l[i].c_str(); *q;) { int cp = utf8Decode(q); Glyph* g = fontGlyph(f, cp); if (!g) continue;
       float a = w ? (px - org) / w : 0, b = w ? a + (float)g->shift / w : 1, c4[4] = {merge_color(col[0], col[1], a), merge_color(col[0], col[1], b), merge_color(col[3], col[2], b), merge_color(col[3], col[2], a)};
       float lx = px + g->offset, ly = py, rx = c * lx + sn * ly, ry = -sn * lx + c * ly;
       if (g->w && g->h) picture(t, (float)g->x, (float)g->y, (float)g->w, (float)g->h, std::floor(x + rx + .5f), std::floor(y + ry + .5f), 0, 0, 1, 1, 0, c4, al);
@@ -255,6 +262,13 @@ static void room() {
     Instance* i = e.i; if (i->dead || !i->active || !T(i->visible)) continue; if (plain[(int)i->object_index] && !inView(i)) continue; if (!rt_event(i, i, 8, 0)) draw_self(i, i);
   }
 }
+// ---- runtime screens (achievements): the same picture state, set up for 480x270 screen coordinates
+struct AchGfxSaved { Mat m; int blend, fog, halign, valign, font, cx0, cy0, cx1, cy1; Px fogC; float alpha, colour, vpx, vpy, vpw, vph; };
+static AchGfxSaved ags;
+void gfxAchBegin() { ags = {M, blend, fog, halign, valign, font, cx0, cy0, cx1, cy1, fogC, alpha_, colour_, vpx, vpy, vpw, vph}; aim(screen); M = Mat(); blend = 0; fog = false; alpha_ = 1; colour_ = 0xffffff; font = 0; halign = valign = 0; vpx = vpy = 0; vpw = CANVAS_W; vph = CANVAS_H; }
+void gfxAchEnd() { M = ags.m; blend = ags.blend; fog = ags.fog; halign = ags.halign; valign = ags.valign; font = ags.font; cx0 = ags.cx0; cy0 = ags.cy0; cx1 = ags.cx1; cy1 = ags.cy1; fogC = ags.fogC; alpha_ = ags.alpha; colour_ = ags.colour; vpx = ags.vpx; vpy = ags.vpy; vpw = ags.vpw; vph = ags.vph; }
+void gfxDrawIcon(int fontIdx, float x, float y, float w, float h, int tint, float alpha) { if (fontIdx < 0 || fontIdx >= (int)fonts.size()) return; Font& f = fonts[fontIdx]; if (f.img.w <= 0 || f.img.h <= 0) return; Tex t = bePicture(f.img.pix, f.img.w, f.img.h); float c[4] = {(float)tint, (float)tint, (float)tint, (float)tint}; picture(t, 0, 0, (float)f.img.w, (float)f.img.h, x, y, 0, 0, w / f.img.w, h / f.img.h, 0, c, alpha); }
+float gfxTextWidth(int fontId, const char* s) { int id = langFont(fontId); Font* f = id >= 0 && id < (int)fonts.size() ? &fonts[id] : (fonts.empty() ? nullptr : &fonts[0]); return f && s ? (float)width(f, std::string(s)) : 0; }
 void drawFrame() {
   inFrame = true; beBegin(); aim(screen); stack.clear(); M = Mat(); blend = 0; fog = false; vpx = vpy = 0; vpw = CANVAS_W; vph = CANVAS_H;
   draw_clear(T(R.background_showcolor) ? R.background_color : 0.0f); eventAll(8, 76, true);
@@ -266,7 +280,7 @@ void drawFrame() {
     backgrounds(false); eventAll(8, 72, true); room(); backgrounds(true); eventAll(8, 73, true); blend = 0; fog = false;
   }
   R.view_current = 0; aim(screen); stack.clear(); inGui = true; if (!guiW) { guiW = R.view_wport[0] > 0 ? R.view_wport[0] : CANVAS_W; guiH = R.view_hport[0] > 0 ? R.view_hport[0] : CANVAS_H; }
-  guiView(); eventAll(8, 74, true); guiView(); eventAll(8, 64, true); guiView(); eventAll(8, 75, true); inGui = false; blend = 0; fog = false; beEnd(); inFrame = false;
+  guiView(); eventAll(8, 74, true); guiView(); eventAll(8, 64, true); guiView(); eventAll(8, 75, true); inGui = false; blend = 0; fog = false; achDraw(); beEnd(); inFrame = false;
 }
 void gfxMouse() {                                                    // display -> room, through view 0
   if (!input) return; float X = input->mx * CANVAS_W / DISPLAY_W, Y = input->my * CANVAS_H / DISPLAY_H; if (!T(R.view_enabled) || !(R.view_wview[0] > 0)) { R.mouse_x = X * R.room_width / CANVAS_W; R.mouse_y = Y * R.room_height / CANVAS_H; return; }

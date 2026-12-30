@@ -64,6 +64,11 @@ def pack(O,m):                                        # meta.z, tex.z: size + zl
     os.remove(O+'/tex.bin');raw=open(D+'/rooms.bin','rb').read();at=roomsAt(m);R=[zlib.compress(raw[a:a+n],9) for a,n in at];o=4+8*len(R);ix=[]
     for b in R:ix.append((o,len(b)));o+=len(b)
     open(O+'/rooms.z','wb').write(struct.pack('<I',len(R))+b''.join(struct.pack('<2I',*q) for q in ix)+b''.join(R))
+    for name in ('lang','ach'):
+        lf=D+'/'+name+'.bin'
+        if os.path.exists(lf):
+            b=open(lf,'rb').read();open(O+'/'+name+'.z','wb').write(struct.pack('<I',len(b))+zlib.compress(b,9));print('%s %.2f MB'%(name,os.path.getsize(O+'/'+name+'.z')/1e6))
+        elif os.path.exists(O+'/'+name+'.z'): os.remove(O+'/'+name+'.z')
     for n in('meta','rooms'):
         if os.path.exists(O+'/'+n+'.bin'):os.remove(O+'/'+n+'.bin')
     print('packed: '+', '.join('%s %.2f MB'%(n,os.path.getsize(O+'/'+n+'.z')/1e6) for n in('meta','rooms','tex')))
@@ -92,7 +97,7 @@ def packMasks(m):                                     # collision masks: -1, siz
     for _ in range(I()[0]):
         for _ in range(I(10)[4]):fr.append(at);I(6)
     I(3*I()[0])
-    for _ in range(I()[0]):I(7*I(5)[3])
+    for _ in range(I()[0]):I(9*I(5)[3])
     I(I()[0])
     for _ in range(I()[0]):I(8+96+80+3)
     tail=at;n=I()[0];d=bytes(m[at:at+n]);assert at+n==len(m);out=bytearray();known={}
@@ -110,7 +115,7 @@ def roomsAt(m):
         nonlocal at;v=struct.unpack_from('<%di'%k,m,at);at+=4*k;return v
     for _ in range(I()[0]):I(6*I(10)[4])
     I(3*I()[0])
-    for _ in range(I()[0]):I(7*I(5)[3])
+    for _ in range(I()[0]):I(9*I(5)[3])
     I(I()[0]);out=[]
     for _ in range(I()[0]):I(8+96+80);a,i,t=I(3);out.append((a,28*i+36*t))
     return out
@@ -125,7 +130,7 @@ def main():
         for _ in range(k):o=at;f=I(6);j.append(fix(o+16,f[2],f[3]))
         jobs.append(j)
     for _ in range(I()[0]):o=at;f=I(3);jobs.append([fix(o+8,f[0],f[1])])
-    for _ in range(I()[0]):o=at;f=I(5);jobs.append([fix(o+8,f[0],f[1])]);I(7*f[3])
+    for _ in range(I()[0]):o=at;f=I(5);jobs.append([fix(o+8,f[0],f[1])]);I(9*f[3])
     with ProcessPoolExecutor(6) as ex:R=list(ex.map(work,jobs,chunksize=16))
     sheets=[];pals={};P=[];pics=[];lossy=0
     for sh,pl,pt,k,lo in R:

@@ -5,6 +5,7 @@
 #include "replay.h"
 #include "sound.h"
 #include "controls.h"
+#include "lang.h"
 extern bool paintScreen;
 #include <algorithm>
 #include <new>
@@ -85,26 +86,17 @@ static void schemeRead(bool start) {
   if (start && !layoutSaved()) padLayout = MODERN, padAssist = 1;
   FILE* f = fopen((home + "/controls.txt").c_str(), "r"); if (!f) f = fopen((home + "/controls.ini").c_str(), "r");
   std::vector<std::pair<std::string, std::string>> own;
-  if (f) { char l[200], k[32], v[32]; while (fgets(l, sizeof l, f)) if (!schemeSplit(l, k, v)) continue; else if (!strcmp(k, "layout")) { if (start) { int c = v[0]; if (c == 'm' || c == 'c' || c == 'd') padLayout = c == 'm' ? MODERN : c == 'd' ? DPAD : CLASSIC, padAssist = c != 'c'; else pspLog("controls.txt: no layout %s\n", v); } } else own.push_back({k, v}); fclose(f); }
+  if (f) { char l[200], k[32], v[32]; while (fgets(l, sizeof l, f)) { if (!schemeSplit(l, k, v)) continue;
+    if (!strcmp(k, "layout")) { if (start) { int c = v[0]; if (c == 'm' || c == 'c' || c == 'd') padLayout = c == 'm' ? MODERN : c == 'd' ? DPAD : CLASSIC, padAssist = c != 'c'; else pspLog("controls.txt: no layout %s\n", v); } }
+    else if (!strcmp(k, "language") || !strcmp(k, "lang")) { if (start) { int q = langFind(v); if (q >= 0) langSetIndex(q); else pspLog("controls.txt: no language %s\n", v); } }
+    else own.push_back({k, v});
+  } fclose(f); }
   scheme = schemeOf(padLayout, padAssist);
   for (auto& q : own) { const char* v = q.second.c_str(); if (v[0] == '-' || (v[0] >= '0' && v[0] <= '9')) { if (!schemeLine(q.first.c_str(), atoi(v))) pspLog("controls.txt: no setting called %s\n", q.first.c_str()); } else if (!schemeBind(q.first.c_str(), v)) pspLog("controls.txt: no setting called %s\n", q.first.c_str()); }
   pspLog("layout %d, assist %d%s\n", padLayout, padAssist, scheme.stick ? ", the stick aims" : "");
+  pspLog("language %d (%s)\n", langNowIndex(), langCode(langNowIndex()));
 }
 // ---- custom preset name: the system on-screen keyboard
-static int utf8Decode(const char*& p) {
-  const unsigned char* s = (const unsigned char*)p; unsigned c = *s;
-  if (c < 0x80) { p++; return (int)c; }
-  if ((c & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) { p += 2; return ((c & 31) << 6) | (s[1] & 63); }
-  if ((c & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0x80) == 0x80) { p += 3; return ((c & 15) << 12) | ((s[1] & 63) << 6) | (s[2] & 63); }
-  if ((c & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) { p += 4; return ((c & 7) << 18) | ((s[1] & 63) << 12) | ((s[2] & 63) << 6) | (s[3] & 63); }
-  p++; return c;
-}
-static void utf8Append(std::string& o, int cp) {
-  if (cp < 0x80) o += (char)cp;
-  else if (cp < 0x800) { o += (char)(0xC0 | cp >> 6); o += (char)(0x80 | (cp & 63)); }
-  else if (cp < 0x10000) { o += (char)(0xE0 | cp >> 12); o += (char)(0x80 | (cp >> 6 & 63)); o += (char)(0x80 | (cp & 63)); }
-  else { o += (char)(0xF0 | cp >> 18); o += (char)(0x80 | (cp >> 12 & 63)); o += (char)(0x80 | (cp >> 6 & 63)); o += (char)(0x80 | (cp & 63)); }
-}
 static void utf8ToU16(const std::string& s, unsigned short* out, int cap) {
   int n = 0; const char* p = s.c_str(); while (*p && n < cap - 1) { int c = utf8Decode(p); if (c > 0xFFFF) c = 0xFFFD; out[n++] = (unsigned short)c; } out[n] = 0;
 }
@@ -116,7 +108,18 @@ static std::string u16ToUtf8(const unsigned short* s, int cap) {
   }
   return o;
 }
-static int oskGameLanguage() { return PSP_UTILITY_OSK_LANGUAGE_DEFAULT; }
+static int oskGameLanguage() {
+  const char* c = langCode(langNowIndex());
+  if (!strcmp(c, "ja")) return PSP_UTILITY_OSK_LANGUAGE_JAPANESE;
+  if (!strcmp(c, "en")) return PSP_UTILITY_OSK_LANGUAGE_ENGLISH;
+  if (!strcmp(c, "fr")) return PSP_UTILITY_OSK_LANGUAGE_FRENCH;
+  if (!strcmp(c, "pt")) return PSP_UTILITY_OSK_LANGUAGE_PORTUGESE;
+  if (!strcmp(c, "es")) return PSP_UTILITY_OSK_LANGUAGE_SPANISH;
+  if (!strcmp(c, "ru")) return PSP_UTILITY_OSK_LANGUAGE_RUSSIAN;
+  if (!strcmp(c, "de")) return PSP_UTILITY_OSK_LANGUAGE_GERMAN;
+  if (!strcmp(c, "it")) return PSP_UTILITY_OSK_LANGUAGE_ITALIAN;
+  return PSP_UTILITY_OSK_LANGUAGE_DEFAULT;
+}
 static void presetRenameDialog(int slot) {
   static unsigned short intext[64], outtext[64], desc[64];
   memset(intext, 0, sizeof intext); memset(outtext, 0, sizeof outtext); memset(desc, 0, sizeof desc);

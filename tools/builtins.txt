@@ -22,5 +22,8 @@ F sweep_begin @FFFF|F sweep_end -
 # ours: the button layouts (runtime/layout.cpp)
 S prompt S|F layout_now -|F layout_set FF|F layout_assist -|F layout_aim -|F layout_step F|F layout_is_custom -
 S bind_button_name F|S bind_label F|F bind_has FF|F bind_toggle FF|F bind_clear F|F bind_reset -|F bind_newpreset -|F bind_deletepreset -|F bind_rename -|F bind_setname S
+F lang_now -|F lang_count -|F lang_set F|S lang_name F
 # ours: the credits' light (runtime/gfx.h)
 F glow_start F|F glow_step -|F glow_spot @F|F glow_draw FF
+# ours: achievements (runtime/ach.cpp)
+F ach_unlock A|F ach_inc_stat AF|F ach_check_final -|F ach_open -

@@ -50,7 +50,7 @@ bool readRoomData(const std::string& dir, int room, int at, void* out, size_t si
   return false;
 }
 // ---- the save file: the game's own small text files that hold progress and settings, in one file with a checksum
-static const char* KEEP[] = {"saves.dat", "achievements.dat", "volume.dat", "layout.dat", "controls.dat", "aim.dat"};
+static const char* KEEP[] = {"saves.dat", "achievements.dat", "volume.dat", "layout.dat", "controls.dat", "aim.dat", "lang.dat", "achv.dat"};
 static uint32_t sum(const std::string& s) { uint32_t h = 2166136261u; for (unsigned char c : s) h = (h ^ c) * 16777619u; return h; }
 std::string saveText() { std::string s; for (auto* n : KEEP) { auto f = files.find(n); if (f == files.end()) continue; s += std::string(n) + " " + std::to_string(f->second.size()) + "\n" + f->second + "\n"; } char h[40]; snprintf(h, sizeof h, "HMSAVE1 %08x\n", (unsigned)sum(s)); return h + s; }
 bool saveRestore(const std::string& t) {

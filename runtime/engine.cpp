@@ -1,5 +1,6 @@
 // Rooms, events in GameMaker's order, movement, collision, paths, input, files, checkpoints.
 #include "engine.h"
+#include "lang.h"
 #include "sound.h"
 #include <algorithm>
 #include <memory>
@@ -34,7 +35,7 @@ bool loadPack(const char* dir) {
   if (size < 8 || I() != 0x32504d48) { free(m); return false; }
   { int n = I(); sprites.reserve(n + 64); sprites.resize(n); } for (auto& s : sprites) { s.w = I(); s.h = I(); s.ox = I(); s.oy = I(); s.f.resize(I()); s.prec = I(); s.l = I(); s.t = I(); s.r = I(); s.b = I(); for (auto& f : s.f) { f.x = I(); f.y = I(); f.w = I(); f.h = I(); f.pix = I(); f.mask = I(); f.bits = nullptr; } }
   images.resize(I()); for (auto& b : images) { b.w = I(); b.h = I(); b.pix = I(); }
-  fonts.resize(I()); for (auto& f : fonts) { f.img.w = I(); f.img.h = I(); f.img.pix = I(); f.g.resize(I()); I(); f.height = 0; memset(f.map, 0, sizeof f.map); for (auto& g : f.g) { g.ch = I(); g.x = I(); g.y = I(); g.w = I(); g.h = I(); g.shift = I(); g.offset = I(); f.height = std::max(f.height, g.h); if (g.ch >= 0 && g.ch < 256) f.map[g.ch] = &g; } }
+  fonts.resize(I()); for (auto& f : fonts) { f.img.w = I(); f.img.h = I(); f.img.pix = I(); f.g.resize(I()); I(); f.height = 0; for (auto& g : f.g) { g.ch = I(); g.x = I(); g.y = I(); g.w = I(); g.h = I(); g.shift = I(); g.offset = I(); g.inkTop = I(); g.inkBot = I(); f.height = std::max(f.height, g.h); } std::stable_sort(f.g.begin(), f.g.end(), [](const Glyph& a, const Glyph& b) { return a.ch < b.ch; }); memset(f.map, 0, sizeof f.map); for (auto& g : f.g) if (g.ch >= 0 && g.ch < 256) f.map[g.ch] = &g; }
   soundLen.resize(I()); for (auto& n : soundLen) n = I();
   rooms.resize(I()); for (auto& r : rooms) {
     r.w = I(); r.h = I(); r.speed = I(); r.persistent = I(); r.colour = I(); r.showcolour = I(); r.views = I(); r.clear = I();
@@ -42,7 +43,7 @@ bool loadPack(const char* dir) {
     for (auto& b : r.bg) { b.visible = I(); b.fore = I(); b.idx = I(); b.x = I(); b.y = I(); b.ht = I(); b.vt = I(); b.hs = I(); b.vs = I(); b.stretch = I(); }
     r.at = I(); r.ninst = I(); r.ntile = I();
   }
-  int n = I(); masksPacked = n < 0; if (masksPacked) n = I(); masks.assign(p, p + n); if (masks.empty()) masks.resize(1); for (auto& s : sprites) for (auto& f : s.f) if (f.mask < 0) f.bits = masks.data(); else if (!masksPacked) f.bits = &masks[f.mask]; free(m); packDir = dir; extern bool roomsWhole(const std::string&); if (!roomsWhole(dir)) { rt_warn("rooms.z is missing or cut short"); return false; } return gfxLoad(dir);
+  int n = I(); masksPacked = n < 0; if (masksPacked) n = I(); masks.assign(p, p + n); if (masks.empty()) masks.resize(1); for (auto& s : sprites) for (auto& f : s.f) if (f.mask < 0) f.bits = masks.data(); else if (!masksPacked) f.bits = &masks[f.mask]; free(m); packDir = dir; langLoad(dir); extern bool roomsWhole(const std::string&); if (!roomsWhole(dir)) { rt_warn("rooms.z is missing or cut short"); return false; } bool ok = gfxLoad(dir); if (ok) achLoadPack(dir); return ok;
 }
 static int pauseRoom() { static const int k = [] { int k = 0; while (k < N_room && strcmp(NAMES_room[k], "rmPause")) k++; return k; }(); return k; }
 static void readRoom(Room& r) {
@@ -624,7 +625,7 @@ static void load(const Save& s) {
   for (auto& k : s.stash) stash[k.first].left = k.second;
   sweepPaths(); sweepGrids();
 }
-void gameStart() { index(); static Input none; input = &none; gfxMouse(); G = fresh; if (pauseRoom() < N_room) readRoom(rooms[pauseRoom()]); enter(0); }
+void gameStart() { index(); static Input none; input = &none; gfxMouse(); G = fresh; achLoadState(); if (pauseRoom() < N_room) readRoom(rooms[pauseRoom()]); enter(0); }
 int stashed() { int n = 0; for (auto& s : stash) if (s.second.left) n += (int)s.second.left->inst.size(); return n; }      // tests
 static void settlePending() {
   for (int n = 0; pend && pend != END && n < 20; n++) {
@@ -672,9 +673,11 @@ static void collisions() {
   });
 }
 uint32_t (*rt_clock)(); uint32_t tLogic, tDraw;
-bool gameStep(const Input& in) {
+bool gameStep(const Input& raw) {
   uint32_t t0 = rt_clock ? rt_clock() : 0;
-  frameNo++; held = in; input = &held; R.current_time = frameNo * (1000.0f / 60); gfxMouse();
+  frameNo++; Input in = raw;
+  if (achStep(raw)) { memset(in.key, 0, sizeof in.key); memset(in.button, 0, sizeof in.button); in.wheel = 0; }
+  held = in; input = &held; R.current_time = frameNo * (1000.0f / 60); gfxMouse();
   for (int i = 0; i < 8; i++) if (auto& b = here->bg[i]; b.hs || b.vs) { R.background_x[i] += b.hs; R.background_y[i] += b.vs; if (b.idx >= 0) { if (b.ht) R.background_x[i] = std::fmod(R.background_x[i], (float)images[b.idx].w); if (b.vt) R.background_y[i] = std::fmod(R.background_y[i], (float)images[b.idx].h); } }      // the road in the ending
   // one walk instead of three: hundreds of instances do not fit the PSP's 16 KB cache. What stands still has xprevious == x already; what has no moving picture needs no animate()
   static std::vector<Instance*> snap; static std::vector<int> anim; settleDown(); snap = rt_all(); anim.clear();
@@ -692,7 +695,7 @@ bool gameStep(const Input& in) {
   snap = rt_all(); for (auto* i : snap) if ((i->runs || i->path_index >= 0) && usable(i) && !pend) advance(i);
   { auto f = objsWith.find(7 << 16); if (f != objsWith.end()) for (int o : f->second) each(o, [&](Instance* i) { boxOf(i); auto& b = i->box; if (b.r < 0 || b.b < 0 || b.l > here->w || b.t > here->h) rt_event(i, i, 7, 0); }); }
   collisions(); all(3, 2); rt_sweep();
-  uint32_t t1 = rt_clock ? rt_clock() : 0; if (!pend) drawFrame(); if (rt_clock) { uint32_t t2 = rt_clock(); tLogic = t1 - t0; tDraw = t2 - t1; } rt_sweep(); before = in; if (!pend && (int)R.room != pauseRoom()) readyStep(); settlePending(); return pend != END;      // no checkpoint copies or frees while the pause menu is open: they belong to gameplay time
+  uint32_t t1 = rt_clock ? rt_clock() : 0; if (!pend) drawFrame(); if (rt_clock) { uint32_t t2 = rt_clock(); tLogic = t1 - t0; tDraw = t2 - t1; } rt_sweep(); before = raw; if (!pend && (int)R.room != pauseRoom()) readyStep(); settlePending(); return pend != END;      // no checkpoint copies or frees while the pause menu is open: they belong to gameplay time
 }
 uint32_t stateHash() {
   uint32_t h = 2166136261u; auto add = [&](const void* p, size_t n) { for (size_t k = 0; k < n; k++) h = (h ^ ((const uint8_t*)p)[k]) * 16777619u; };
@@ -701,5 +704,5 @@ uint32_t stateHash() {
 // long session test: a new game in the same run, as if the title screen had been reached again. Checkpoints and all memory stay as they are
 void testReset() {
   for (auto& p : playing) p.until = 0; for (auto* i : rt_all()) delete i; dropSuspended(); stash.clear(); dropSaves(); rt_clear_lists(); rt_set_live({}, 100001); started = false; pend = NONE; before = Input(); held = Input(); stamp = 0;
-  static std::map<std::string, std::string> f0; static bool got; if (!got) got = true, f0 = files; files = f0; G = fresh; R = EngineVars(); rs = 0x12345678; frameNo = 0; sweepPaths(); sweepGrids(); surfaceSweep({}, {}); enter(0);
+  static std::map<std::string, std::string> f0; static bool got; if (!got) got = true, f0 = files; files = f0; achLoadState(); G = fresh; R = EngineVars(); rs = 0x12345678; frameNo = 0; sweepPaths(); sweepGrids(); surfaceSweep({}, {}); enter(0);
 }

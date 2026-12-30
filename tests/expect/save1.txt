@@ -5,3 +5,5 @@ step 180 rmMenu, player 0 at 0 0, state cf61cd45
 step 240 rmMenu, player 0 at 0 0, state ee233a13
 step 300 rmMenu, player 0 at 0 0, state f291cbfb
 step 360 rmMenu, player 0 at 0 0, state 4b162431
+step 420 rmMenu, player 0 at 0 0, state fdac2411
+step 480 rmMenu, player 0 at 0 0, state 17cadffc

@@ -1,6 +1,7 @@
 #include "game.h"
 #include "equiv.h"
 #include <cstdlib>
+Str locS(int, const char* en) { return Str::borrow(en); }      // translations are off in the equivalence tests: the C++ must say what the GML says
 uint32_t seed; int calls; const float* NC; int nNC; const char* const* SC; int nSC;
 int g_ticks; struct Limit {}; void tick() { if (++g_ticks > 3000) throw Limit(); }
 static int ifs; bool ifc(bool c) { ifs++; return seed % 2 ? c != (mix(ifs * 977u + seed * 104729u) % 2 != 0) : c; }   // odd seeds flip half the branches

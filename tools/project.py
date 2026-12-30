@@ -43,8 +43,40 @@ _TALK=line(('Press the left mouse button','Press '+P('attack')),('To do this you
     ('Just press the right mouse','Just '+P('pickdo')+','),('button, can you handle that?','can you handle that?'),('Use the shift button to look ',P('lookdo')+' to look'),('You can press the scroll','You can '+P('lockdo')),('wheel to lock on to enemies.','to lock on to enemies.'),
     ('Just make sure to place your','Just make sure to aim'),('crosshair over them first!','towards them first!'),('Right mouse button to grab!',P('pick')+' to grab!'),('Shift to look!',P('look')+' to look!'),('Left mouse button to shoot!',P('attack')+' to shoot!'),('Scroll wheel to lock on!',P('lock')+' to lock on!'),
     ('By pressing your right',P('pickby')),('mouse button.',B.L+'.'))
-_STICK='""+prompt("walkword")+". Aim with "+prompt("aimword")+"."'
-CHANGES[('script','scrGetMessage')]=lambda t:once('"your "+upkey+leftkey+downkey+rightkey+"-keys and MOUSE."',_STICK)(_TALK(t))
+_STICK = '""+prompt("aimname")+" "+prompt("aim")'
+_WALK_LINE = 'my_id.line1[1]=""+prompt("walkname")+" "+prompt("walk")'
+_AIM_LINE = 'my_id.line2[1]=""+prompt("aimname")+" "+prompt("aim")'
+# The tutorial in the console version of the game, as text of the localization table: the control names are filled in by runtime/lang.cpp, which also translates the lines.
+_X08 = "\b"
+_TALK_PSP = swap(
+    ('my_id.line1[1]="This game is controlled with"', _WALK_LINE),
+    ('my_id.line2[1]="your "+upkey+leftkey+downkey+rightkey+"-keys and MOUSE."', _AIM_LINE),
+    ('my_id.line1[5]="I think I know what you"', 'my_id.line1[5]=""+prompt("barline1")'),
+    ('my_id.line2[5]="want... One moment."', 'my_id.line2[5]=""+prompt("barline2")'),
+    ('"Press the left mouse button"', '"Press %ATTACK_CONTROL%"'),
+    ('"To do this you press space."', '"To do this you press the"'),
+    ('"You got it? Are you sure?"', '"' + _X08 + ' button. You got it? "'),
+    ('"Left mouse button to punch!"', '"%ATTACK_CONTROL% to punch!"'),
+    ('"Space to finish!"', '"' + _X08 + ' button to finish!"'),
+    ('"Press the right mouse button"', '"Press %THROW_CONTROL%"'),
+    ('"Then you press the left"', '"Then you press %ATTACK_CONTROL%"'),
+    ('"mouse button to swing it!"', '"to swing it!"'),
+    ('"Right mouse to pick up!"', '"%THROW_CONTROL% to pick up!"'),
+    ('"Left mouse to swing it!"', '"%ATTACK_CONTROL% to swing it!"'),
+    ('"Just press the right mouse"', '"Just press %THROW_CONTROL%"'),
+    ('"button, can you handle that?"', '"can you handle that?"'),
+    ('"Use the shift button to look "', '"Use %AIM_CONTROL% to look "'),
+    ('"You can press the scroll"', '"You can press %LOCK_CONTROL%"'),
+    ('"wheel to lock on to enemies."', '"to lock on to enemies."'),
+    ('"crosshair over them first!"', '"crosshair close to them first!"'),
+    ('"Right mouse button to grab!"', '"%THROW_CONTROL% to grab!"'),
+    ('"Shift to look!"', '"%AIM_CONTROL% to look!"'),
+    ('"Left mouse button to shoot!"', '"%ATTACK_CONTROL% to shoot!"'),
+    ('"Scroll wheel to lock on!"', '"%LOCK_CONTROL% to lock on!"'),
+    ('"By pressing your right"', '"By pressing %THROW_CONTROL%"'),
+    ('"mouse button."', '""'),
+)
+CHANGES[("script", "scrGetMessage")] = lambda t: _TALK_PSP(t)
 # the accented letters of the French texts (Phil's mask) are lost in this source, and the font has none: the plain letter of the word meant; all the others were an e
 def _plain(t):
     import re
@@ -53,30 +85,266 @@ def _plain(t):
         assert a in t,a
         t=t.replace(a,b)
     t=re.sub('(?<=[" ])'+q+'(?= )','A',t);t=re.sub('(?<=[a-z])'+q+'|'+q+'(?=[a-z])','e',t);return t.replace(q,'E')
-CHANGES[('script','scrGetMessageFrench')]=lambda t:once('"your WASD-keys and MOUSE."',_STICK)(_TALK(_plain(t)))
-_U=lambda k,s:'string_upper(prompt("%s"))+"%s"'%(k,s)
-CHANGES[('script','scrScoreDrawStory')]=swap(('global.restartkey + " TO RESTART!"','"%s TO RESTART!"'%B.CROSS),('"[SHIFT] TO AIM"',_U('look',' TO LOOK')),('"[RIGHT MOUSE] TO TAKE WEAPON"',_U('pick',' TO TAKE WEAPON')),('"[RIGHT MOUSE] TO THROW WEAPON"',_U('pick',' TO THROW WEAPON')),('"[SPACE] FOR GROUND KILLS"',_U('finish',' FOR GROUND KILLS')))
+def _french_messages(t):
+    t = once('my_id.line1[1]="This game is controlled with"', _WALK_LINE)(t)
+    return once('"your WASD-keys and MOUSE."', _STICK)(_TALK(_plain(t)))
+
+
+CHANGES[("script", "scrGetMessageFrench")] = _french_messages
+_XIO = '"%s"+" TO RESTART!"' % B.CROSS
+CHANGES[("script", "scrScoreDrawStory")] = swap(
+    ('global.restartkey + " TO RESTART!"', _XIO),
+    ('"[SHIFT] TO AIM"', '"%AIM_CONTROL% TO AIM"'),
+    ('"[RIGHT MOUSE] TO TAKE WEAPON"', '"%THROW_CONTROL% TO TAKE WEAPON"'),
+    ('"[RIGHT MOUSE] TO THROW WEAPON"', '"%THROW_CONTROL% TO THROW WEAPON"'),
+    ('"[SPACE] FOR GROUND KILLS"', '"' + _X08 + ' FOR GROUND KILLS"'),
+)
+
+
 def _story_ammo(t):
-    t=once('global.restartkey+" TO RESTART!"','"%s TO RESTART!"'%B.CROSS)(t)
-    a='if showammo=1 {\n\n\ndraw_set_valign(fa_top)'
+    t = once('global.restartkey+" TO RESTART!"', _XIO)(t)
+    a = "if showammo=1 {\n\n\ndraw_set_valign(fa_top)"
     assert a in t
-    return t.replace(a,'if showammo=1 {\ndraw_set_color(c_black)\ndraw_rectangle(0,view_hview[0]-45,8+string_width(ammostring)+8,view_hview[0]-23,0)\ndraw_set_valign(fa_top)',1)
-CHANGES[('script','scrStoryDrawAmmo')]=_story_ammo
-CHANGES[('script','scrScoreDraw')]=swap(('"ENTER TO','"%s TO'%B.CROSS),('"R TO','"%s TO'%B.CROSS))
-CHANGES[('objEffectorHouse',(8,'0'))]=once('"R TO RESTART!"','"%s TO RESTART!"'%B.CROSS)
-# title menu: Start, Continue, Controls, Volume, Exit. No Options page or leaderboards; the volume is kept when its page is left
-CHANGES[('script','scrMainMenuSelections')]=every(('room = rmBandCredits','game_end()'),('select == 0 && level == 1','select == 2 && level == 0'),('if (select == 2 && level == 0) {\n    room = rmLeaderboards;\n}',''))
-CHANGES[('script','scrInitMainMenu')]=every(('"LEADERBOARDS"','"CONTROLS"'),('"OPTIONS"','"VOLUME"'))
-_BACK='{scrSaveVol() scrInitMainMenu() level=0 select=3}'
-CHANGES[('objTitleUpdated',(9,'13'))]=lambda t:'if fade or wait>0 exit\nwait=3\nif level=2 '+_BACK+' else if select=3 {level=2 select=0 scrInitMenuMusic()} else {fade=1 if select<2 scrInitScore() if select=4 file_delete(working_directory+"\\skip")}'
-CHANGES[('objTitleUpdated',(9,'27'))]=lambda t:'if fade or wait>0 exit\nwait=3\nif level=2 '+_BACK+' else {file_delete(working_directory+"\\skip") fade=1 select=4}'
+    return t.replace(
+        a,
+        "if showammo=1 {\ndraw_set_color(c_black)\n"
+        "draw_rectangle(0,view_hview[0]-45,8+string_width(ammostring)+8,view_hview[0]-23,0)\n"
+        "draw_set_valign(fa_top)",
+        1,
+    )
+
+
+CHANGES[("script", "scrStoryDrawAmmo")] = _story_ammo
+
+
+def _score_draw(t):
+    t = once('ammostring = "R TO RESTART!"', "ammostring = " + _XIO)(t)
+    return once('ammostring = "ENTER TO PROCEED!"', 'ammostring = prompt("proceed")')(t)
+
+
+CHANGES[("script", "scrScoreDraw")] = _score_draw
+CHANGES[("objEffectorHouse", (8, "0"))] = once('"R TO RESTART!"', _XIO)
+# title menu: Start, Continue, Options (Controls, Volume and Language inside), Exit. No leaderboards; volume is kept when its page is left
+CHANGES[("script", "scrInitMainMenu")] = once(
+    'alt[2] = "LEADERBOARDS";\nalt[3] = "OPTIONS";\nalt[4] = "EXIT GAME";\nselectionMax = 4;',
+    'alt[2] = prompt("achievements");\nalt[3] = "OPTIONS";\nalt[4] = "EXIT GAME";\nselectionMax = 4;',
+)
+CHANGES[("script", "scrInitMenuOptions")] = lambda t: """scrMainMenuReset();
+alt[0] = "CONTROLS";
+alt[1] = "VOLUME";
+alt[2] = prompt("language");
+selectionMax = 2;
+"""
+CHANGES[("script", "scrMainMenuSelections")] = lambda t: """if (select == 0 && level = 0) {
+    sxeasy_stop();
+    sxeasy_setVolume(0);
+    sxeasy_play(working_directory + "\\Static.mp3");
+    room = nextlevel;
+}
+
+if (select == 0 && level == 1) {
+    room = rmControls;
+}
+
+if (select == 1 && level == 0) {
+    room = rmLevelSelect;
+}
+
+if (select == 2 && level == 0) {
+    ach_open();
+}
+
+if (select == 4 && level == 0) {
+    game_end();
+}
+"""
+
+
+# progress/achievements are local and always on (the Steam DLL is not used on the PSP)
+CHANGES[("script", "SteamSetAchievement")] = lambda t: "return ach_unlock(argument0);\n"
+CHANGES[("script", "SteamIncStat")] = lambda t: "ach_inc_stat(argument0, argument1);\n"
+CHANGES[("script", "SteamCheckFinal")] = lambda t: "return ach_check_final();\n"
+
+
+def _menu_cross(t):
+    t = "if fade or wait>0 exit\nwait=3\n" + t  # the PSP maps CROSS to Enter and mouse button 1 together; one press must act once
+    t = once(
+        """    if select = 2 {
+        fade = 1;
+     }
+    if select = 3 {
+        level = 1
+        select = 0
+        scrInitMenuOptions();
+        exit
+    }
+    if select = 4 {
+        fade = 1;
+        file_delete(working_directory + "\\skip");
+    }""",
+        """    if select = 2 {
+        fade = 1;
+    }
+    if select = 3 {
+        level = 1
+        select = 0
+        scrInitMenuOptions();
+        exit
+    }
+    if select = 4 {
+        fade = 1;
+        file_delete(working_directory + "\\skip");
+    }""",
+    )(t)
+    t = once(
+        """if level = 1 {
+    if select = 0 {
+        scrInitScore();
+        fade = 1;
+    }
+    if select = 1 {
+        level = 2;
+        select = 0;
+        scrInitMenuMusic();
+        exit;
+    }
+}""",
+        """if level = 1 {
+    if select = 0 {
+        scrInitScore();
+        fade = 1;
+    }
+    if select = 1 {
+        level = 2;
+        select = 0;
+        scrInitMenuMusic();
+        exit;
+    }
+    if select = 2 {
+        level = 5;
+        select = 0;
+        exit;
+    }
+}""",
+    )(t)
+    t = once(
+        """if level = 2 {
+    if select = 1 {
+        scrSaveVol()
+        level = 1
+        select = 0
+        scrInitMenuOptions();
+        exit
+    }
+}""",
+        """if level = 2 {
+    scrSaveVol()
+    level = 1
+    select = 0
+    scrInitMenuOptions();
+    exit
+}
+
+if level = 5 {
+    level = 1
+    select = 2
+    scrInitMenuOptions();
+    exit
+}""",
+    )(t)
+    return t
+
+
+CHANGES[("objTitleUpdated", (9, "13"))] = _menu_cross
+CHANGES[("objTitleUpdated", (9, "27"))] = lambda t: once(
+    """if (fade) exit;
+switch (level) {
+    case 1:
+        select=0;
+        scrInitMainMenu();
+        level=0;
+        break;
+    case 2:
+    case 3:
+    case 4:
+        scrInitMenuOptions();
+        select=0;
+        level=1;
+        break;
+    default:
+        file_delete(working_directory+"\\skip"); 
+        fade=1;
+        select=4;
+        break;
+}""",
+    """if (fade) exit;
+scrSaveVol();
+switch (level) {
+    case 1:
+        select=0;
+        scrInitMainMenu();
+        level=0;
+        break;
+    case 2:
+    case 3:
+    case 4:
+        scrInitMenuOptions();
+        select=0;
+        level=1;
+        break;
+    case 5:
+        scrInitMenuOptions();
+        select=2;
+        level=1;
+        break;
+    default:
+        file_delete(working_directory+"\\skip"); 
+        fade=1;
+        select=4;
+        break;
+}""",
+)(t)
+_LANG_PAGE = (
+    "if level = 5 {\n"
+    "amount = 0.5 + lengthdir_x(0.5, dir * 10)\n"
+    "draw_set_color(merge_color(c_white, c_aqua, amount))\n"
+    'draw_text(x + 1, y + 56 + 1, prompt("language"))\n'
+    "amount = 0.5 - lengthdir_x(0.5, dir * 10)\n"
+    "draw_set_color(merge_color(c_white, c_aqua, amount))\n"
+    'draw_text(x, y + 56, prompt("language"))\n'
+    "repeats = 6 + lengthdir_x(5, dir * 10)\n"
+    "repeat(repeats) {\n"
+    "draw_set_color(merge_color(c_fuchsia, c_white, ii * 0.085))\n"
+    'draw_text(x + ii, y + 76, "' + B.L + ' < "+lang_name(lang_now())+" > ' + B.R + '")\n'
+    "ii += 1\n"
+    "}\n"
+    "}\n\n"
+)
+
+
+def _title_menu(t):
+    t = every(
+        ("if level = 1 {\n    repeat(5) {", "if level = 1 {\n    repeat(3) {"),
+    )(t)
+    return once(
+        "draw_set_blend_mode(bm_normal)\n\nif coldir > 90 {",
+        _LANG_PAGE + "draw_set_blend_mode(bm_normal)\n\nif coldir > 90 {",
+    )(t)
+
+
+_title_step = CHANGES[("objTitleUpdated", (3, "0"))]
+CHANGES[("objTitleUpdated", (3, "0"))] = lambda t: _title_step(_title_menu(t))
+_LANG_PREV = "if level=5 {\nif fade=1 or wait>0 exit\nwait=3\nif lang_count()>1 lang_set(lang_now()-1)\nexit\n}\n"
+_LANG_NEXT = "if level=5 {\nif fade=1 or wait>0 exit\nwait=3\nif lang_count()>1 lang_set(lang_now()+1)\nexit\n}\n"
+CHANGES[("objTitleUpdated", (9, "68"))] = lambda t: _LANG_NEXT + t
+CHANGES[("objTitleUpdated", (9, "65"))] = lambda t: _LANG_PREV + t
 # the Controls page: everything on one page instead of one move at a time, in the page's own colours; the man in the middle goes through his weapons. Left and right change the preset, up and down what aims (buttons or stick), CROSS the aim assist, SQUARE opens the in-game binding editor, where TRIANGLE copies the bindings into a new custom preset
-_ROWS=[('Walk','prompt("walk")'),('Aim','prompt("aim")'),('ATTACK','prompt("attack")'),('Pick Up','prompt("pick")'),('Look','prompt("look")'),('Lock','prompt("lockpage")'),
-       ('Finish Enemy','prompt("finish")'),('Human Shield','prompt("shield")'),('Pause Menu','"START"'),('Restart','"%s"'%B.CROSS),('Advance Dialogue','"%s"'%B.CROSS),('Skip Dialogue','prompt("skip")')]
+_ROWS=[('walkname','prompt("walk")'),('aimname','prompt("aim")'),('act_fire','prompt("attack")'),('act_pick','prompt("pick")'),('act_look','prompt("look")'),('act_lock','prompt("lockpage")'),
+       ('act_finish','prompt("finish")'),('shieldname','prompt("shield")'),('pausename','"START"'),('restartname','"%s"'%B.CROSS),('talkname','"%s"'%B.CROSS),('skipname','prompt("skip")')]
 _ACTIONS=['act_fire','act_pick','act_look','act_lock','act_finish','aim_up','aim_down','aim_left','aim_right']
 _POSES='sprPWalkUnarmed sprPAttackPunch sprPWalkBat sprPAttackBat sprPWalkShotgun sprPAttackShotgun sprPWalkSilencer sprPAttackSilencer'.split()
 _KEYS='if wait>0 or fade=1 exit\nwait=3\n'
-CHANGES[('script','scrInitControls')]=lambda t:t+'\nmove[0]="CONTROLS"\nsprite[0]=sprPWalkUnarmed\npose=0\n'+'\n'.join('rowname[%d]="%s"'%(i,n) for i,(n,_) in enumerate(_ROWS))+'\n'+'\n'.join('poses[%d]=%s'%q for q in enumerate(_POSES))
+CHANGES[('script','scrInitControls')]=lambda t:t+'\nmove[0]="CONTROLS"\nsprite[0]=sprPWalkUnarmed\npose=0\n'+'\n'.join('rowname[%d]=prompt("%s")'%(i,n) for i,(n,_) in enumerate(_ROWS))+'\n'+'\n'.join('poses[%d]=%s'%q for q in enumerate(_POSES))
 CHANGES[('objShowControls',(0,'0'))]=lambda t:t+'\nedopen=0\nedact=0\nedbtn=0\ndelask=0\n'
 CHANGES[('objShowControls',(2,'1'))]=lambda t:'pose=(pose+1) mod %d\nsprite_index=poses[pose]\nimage_index=0\nimage_yscale=1\nif pose mod 2=0 alarm[1]=70 else alarm[1]=50'%len(_POSES)
 def _shadow_text(color, x, y, text):
@@ -379,6 +647,9 @@ EXTRA_EVENTS={'objShowControls':{
     (9,'84'): _editor_new_preset(''),
     (9,'69'): _RENAME,
     (9,'81'): _RENAME,
+}, 'objTitleUpdated': {
+    (9,'81'): _LANG_PREV,
+    (9,'69'): _LANG_NEXT,
 }}
 # points for a kill are multiplied by 1 + the armed enemies who have noticed the player. The source kept the 1 as a comment (objSurfacer: //global.factor=1) and its new script began with 0: "+0pts" with nobody alerted, and 400 taken away where one is subtracted again (issue #2)
 CHANGES[('script','scrGetFactor')]=once('var factor = 0;','var factor = 1;')
