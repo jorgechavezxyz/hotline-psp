@@ -5,7 +5,7 @@
 # CHAIN="file file ...": recordings played one after the other in one run (check_long.sh)
 # RECORD=1: keep the first 50 seconds of sound in sound.raw
 # ACTS="step action\\n...": scripted runs: go to room N, clear, stand on thing number n (replay.h)
-# LAYOUT=modern|dpad|none: button layout of a scripted run (without it: classic; none: as on a new PSP)
+# LAYOUT=classic|modern|dpad|none: button layout of a scripted run (without it: classic; none: as on a new PSP)
 # SAVING=new|keep: scripted runs also save; keep: start with the save file that is there
 # DIRECT=1: picture shown one refresh earlier; HOTLINE_name: own copy of the game, so several scripts can run at once (check_pads.sh)
 # The emulator runs as fast as it can; its own clock, and so every time in the log, stays the same. REAL=1: at real speed
